@@ -73,6 +73,7 @@ object EmapReader {
             val bb = ByteBuffer.wrap(tensor)
             var rawStart = -1
             var rawLen = -1
+            val seen = StringBuilder()
             while (bb.hasRemaining()) {
                 val tag = varint(bb)
                 val field = (tag ushr 3).toInt()
@@ -82,13 +83,15 @@ object EmapReader {
                     5 -> bb.position(bb.position() + 4)
                     2 -> {
                         val len = varint(bb).toInt()
-                        if (field == 9) { rawStart = bb.position(); rawLen = len }
+                        seen.append(" f$field:$len")
+                        // Field 9 = raw_data, field 4 = float_data (packed). Both are little-endian float32.
+                        if ((field == 9 || field == 4) && len == 512 * 512 * 4) { rawStart = bb.position(); rawLen = len }
                         bb.position(bb.position() + len)
                     }
                     else -> error("Unsupported protobuf wire type")
                 }
             }
-            require(rawLen == 512 * 512 * 4) { "emap is not raw float32 512x512" }
+            require(rawLen == 512 * 512 * 4) { "emap layout not recognised (fields:$seen, size $lastLen)" }
             val out = FloatArray(512 * 512)
             ByteBuffer.wrap(tensor, rawStart, rawLen).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(out)
             return out
