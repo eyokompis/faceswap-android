@@ -1,196 +1,308 @@
 package com.eyokompis.faceswap
 
-import ai.onnxruntime.OrtEnvironment
-import android.content.ContentValues
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Bundle
-import android.provider.MediaStore
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowManager
-import android.widget.Button
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.eyokompis.faceswap.ui.DoppelTheme
+import com.eyokompis.faceswap.ui.Palette
 
-/**
- * Milestone 2: download models, then swap the face in the first frame of the chosen video
- * with the face from the chosen photo, so we can judge quality before building the video loop.
- */
-class MainActivity : AppCompatActivity() {
+class MainActivity : ComponentActivity() {
 
-    private lateinit var status: TextView
-    private lateinit var sourceView: ImageView
-    private lateinit var videoView: ImageView
-    private lateinit var resultView: ImageView
-
-    private var sourceImg: Img? = null
-    private var frameImg: Img? = null
-    private var engine: SwapEngine? = null
-    private var busy = false
-
-    private val pickPhoto = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri ?: return@registerForActivityResult
-        try {
-            val bmp = decodeUpright(uri)
-            sourceImg = Img.fromBitmap(bmp)
-            sourceView.setImageBitmap(bmp)
-            log("Source photo ${bmp.width}x${bmp.height}")
-        } catch (e: Exception) {
-            log("Could not read photo: ${e.message}")
-        }
-    }
-
-    private val pickVideo = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri ?: return@registerForActivityResult
-        val mmr = MediaMetadataRetriever()
-        try {
-            mmr.setDataSource(this, uri)
-            val ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            val frame: Bitmap = mmr.getFrameAtTime(0) ?: error("no frame")
-            frameImg = Img.fromBitmap(frame)
-            videoView.setImageBitmap(frame)
-            log("Video frame ${frame.width}x${frame.height}, ${(ms?.toLongOrNull() ?: 0) / 1000}s")
-        } catch (e: Exception) {
-            log("Could not read video: ${e.message}")
-        } finally {
-            mmr.release()
-        }
-    }
+    private val vm: AppViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
+        enableEdgeToEdge()
+        setContent {
+            DoppelTheme {
+                val pickFace = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                    uri?.let(vm::setSource)
+                }
+                val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                    uri?.let(vm::setVideo)
+                }
+                MainScreen(
+                    vm = vm,
+                    onPickFace = { pickFace.launch("image/*") },
+                    onPickVideo = { pickVideo.launch("video/*") },
+                )
+            }
         }
-
-        fun button(text: String, onClick: () -> Unit) = Button(this).apply {
-            this.text = text
-            setOnClickListener { onClick() }
-            root.addView(this, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }
-
-        fun preview(maxHeightPx: Int) = ImageView(this).apply {
-            adjustViewBounds = true
-            maxHeight = maxHeightPx
-            root.addView(this, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        }
-
-        button("1. Pick source face photo") { pickPhoto.launch("image/*") }
-        sourceView = preview(pad * 12)
-        button("2. Pick target video") { pickVideo.launch("video/*") }
-        videoView = preview(pad * 12)
-        button("3. Download models (~750 MB, use wifi)") { downloadModels() }
-        button("4. Swap first frame") { swapFirstFrame() }
-        resultView = preview(pad * 40)
-        button("Check ONNX Runtime providers") {
-            log("Providers: ${OrtEnvironment.getAvailableProviders()}")
-        }
-
-        status = TextView(this).apply { setTextIsSelectable(true) }
-        root.addView(status, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-
-        setContentView(ScrollView(this).apply { addView(root) })
-        log(if (Models.allPresent(this)) "Models already downloaded." else "Models not downloaded yet.")
     }
+}
 
-    private fun downloadModels() {
-        if (busy) return
-        busy = true
-        lifecycleScope.launch {
-            try {
-                for (m in Models.ALL) {
-                    log("Downloading ${m.name} (~${m.approxMb} MB)...")
-                    var lastPct = -1
-                    withContext(Dispatchers.IO) {
-                        Models.download(this@MainActivity, m) { done, total ->
-                            val pct = if (total > 0) (done * 100 / total).toInt() else -1
-                            if (pct / 10 != lastPct / 10) {
-                                lastPct = pct
-                                runOnUiThread { log("  ${m.name}: $pct%") }
-                            }
-                        }
+@Composable
+private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Palette.Bg)
+            .systemBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Header()
+        ModelsCard(vm)
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PickTile("Face", "Clear, front-facing photo", vm.sourceBitmap, onPickFace, Modifier.weight(1f))
+            PickTile("Video", "The clip to edit", vm.frameBitmap, onPickVideo, Modifier.weight(1f))
+        }
+
+        Button(
+            onClick = vm::swap,
+            enabled = vm.canSwap,
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Palette.Violet,
+                contentColor = Color.White,
+                disabledContainerColor = Palette.Surface2,
+                disabledContentColor = Palette.TextLo,
+            ),
+        ) {
+            if (vm.working) {
+                CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                Text("  Working…", fontWeight = FontWeight.SemiBold)
+            } else {
+                Text("Swap preview", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            }
+        }
+
+        vm.error?.let {
+            Text(it, color = Palette.Error, fontSize = 14.sp)
+        }
+
+        vm.resultBitmap?.let { ResultCard(it, vm.resultInfo) }
+
+        Details(vm.details)
+    }
+}
+
+@Composable
+private fun Header() {
+    Row(
+        modifier = Modifier.padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Logo(Modifier.size(40.dp))
+        Column {
+            Text("Doppel", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Palette.TextHi, letterSpacing = 0.5.sp)
+            Text("On-device face swap", fontSize = 13.sp, color = Palette.TextLo)
+        }
+    }
+}
+
+@Composable
+private fun Logo(modifier: Modifier) {
+    Canvas(modifier) {
+        val r = size.minDimension * 0.30f
+        val left = Offset(size.width * 0.37f, size.height / 2)
+        val right = Offset(size.width * 0.63f, size.height / 2)
+        drawCircle(Palette.Violet, r, left)
+        drawCircle(Palette.Teal, r, right)
+        val leftPath = Path().apply {
+            addOval(androidx.compose.ui.geometry.Rect(left, r))
+        }
+        clipPath(leftPath, ClipOp.Intersect) {
+            drawCircle(Color(0xFFF4F6FF), r, right)
+        }
+    }
+}
+
+@Composable
+private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = Palette.Surface,
+        border = BorderStroke(1.dp, Palette.Outline),
+        content = content,
+    )
+}
+
+@Composable
+private fun ModelsCard(vm: AppViewModel) {
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            when {
+                vm.modelsReady -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        Modifier.size(28.dp).clip(CircleShape).background(Palette.Teal.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.Check, null, tint = Palette.Teal, modifier = Modifier.size(18.dp))
+                    }
+                    Column {
+                        Text("Models ready", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+                        Text("Everything runs on this phone", fontSize = 13.sp, color = Palette.TextLo)
                     }
                 }
-                log("All models downloaded.")
-            } catch (e: Throwable) {
-                log("Download failed: ${e.message}")
-            } finally {
-                busy = false
+
+                vm.downloading -> {
+                    Text(vm.downloadLabel, fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+                    LinearProgressIndicator(
+                        progress = { vm.downloadProgress ?: 0f },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        color = Palette.Teal,
+                        trackColor = Palette.Surface2,
+                    )
+                    Text("Keep the app open. Wi-Fi recommended.", fontSize = 13.sp, color = Palette.TextLo)
+                }
+
+                else -> {
+                    Text("Download models", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+                    Text(
+                        "One-time download, about 750 MB. After this it works offline.",
+                        fontSize = 13.sp, color = Palette.TextLo,
+                    )
+                    OutlinedButton(
+                        onClick = vm::downloadModels,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Palette.Teal),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
+                    ) { Text("Download") }
+                }
             }
         }
     }
+}
 
-    private fun swapFirstFrame() {
-        if (busy) return
-        val src = sourceImg
-        val frame = frameImg
-        if (src == null || frame == null) { log("Pick a photo and a video first."); return }
-        if (!Models.allPresent(this)) { log("Download the models first."); return }
-        busy = true
-        lifecycleScope.launch {
-            try {
-                log("Loading models (first time takes a while)...")
-                val result = withContext(Dispatchers.Default) {
-                    val e = engine ?: SwapEngine(this@MainActivity).also { engine = it }
-                    val t0 = System.nanoTime()
-                    val latent = e.sourceLatent(src)
-                    val t1 = System.nanoTime()
-                    val out = e.swap(frame, latent) { line -> runOnUiThread { log(line) } }
-                    runOnUiThread { log("source identity ${(t1 - t0) / 1_000_000} ms") }
-                    out
+@Composable
+private fun PickTile(title: String, hint: String, bitmap: Bitmap?, onClick: () -> Unit, modifier: Modifier) {
+    Surface(
+        modifier = modifier.aspectRatio(0.85f).clickable(onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        color = Palette.Surface,
+        border = BorderStroke(1.dp, Palette.Outline),
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Color(0xCC0B0D12))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("$title · tap to change", fontSize = 13.sp, color = Palette.TextHi)
                 }
-                if (result == null) {
-                    log("No face found in the video frame.")
-                } else {
-                    val bmp = result.toBitmap()
-                    resultView.setImageBitmap(bmp)
-                    saveToGallery(bmp)
+            } else {
+                Column(
+                    Modifier.fillMaxSize().padding(12.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.size(44.dp).clip(CircleShape).background(Palette.Surface2),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.Add, null, tint = Palette.Violet)
+                    }
+                    Text(title, fontWeight = FontWeight.SemiBold, color = Palette.TextHi, modifier = Modifier.padding(top = 10.dp))
+                    Text(hint, fontSize = 12.sp, color = Palette.TextLo, modifier = Modifier.padding(top = 2.dp))
                 }
-            } catch (e: Throwable) {
-                log("Swap failed: ${e::class.java.simpleName}: ${e.message}")
-            } finally {
-                busy = false
             }
         }
     }
+}
 
-    private fun decodeUpright(uri: Uri): Bitmap {
-        // ImageDecoder applies the EXIF rotation, so portrait photos are not sideways.
-        val source = ImageDecoder.createSource(contentResolver, uri)
-        return ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+@Composable
+private fun ResultCard(bitmap: Bitmap, info: String) {
+    Card {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "Result",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
+            )
+            Text("Saved to Pictures/Doppel", fontSize = 13.sp, color = Palette.TextHi)
+            if (info.isNotBlank()) Text(info, fontSize = 12.sp, color = Palette.TextLo)
         }
     }
+}
 
-    private fun saveToGallery(bmp: Bitmap) {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "swap_${System.currentTimeMillis()}.png")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/FaceSwap")
+@Composable
+private fun Details(lines: List<String>) {
+    if (lines.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    Column {
+        TextButton(onClick = { open = !open }) {
+            Text(if (open) "Hide details" else "Details", color = Palette.TextLo, fontSize = 13.sp)
         }
-        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        if (uri != null) {
-            contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            log("Saved to Pictures/FaceSwap")
+        if (open) {
+            Text(
+                lines.joinToString("\n"),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-    }
-
-    private fun log(line: String) {
-        status.append(line + "\n")
     }
 }

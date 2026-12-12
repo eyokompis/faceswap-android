@@ -5,8 +5,10 @@
 
     <application
         android:allowBackup="false"
-        android:label="FaceSwap"
-        android:theme="@style/Theme.AppCompat.DayNight.DarkActionBar">
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="Doppel"
+        android:theme="@style/Theme.Doppel">
         <activity
             android:name=".MainActivity"
             android:exported="true">
