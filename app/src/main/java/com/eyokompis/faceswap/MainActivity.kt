@@ -1,5 +1,6 @@
 package com.eyokompis.faceswap
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -39,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -134,6 +137,8 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
         }
 
         vm.resultBitmap?.let { ResultCard(it, vm.resultInfo) }
+
+        if (vm.frameBitmap != null && vm.modelsReady) VideoCard(vm)
 
         Details(vm.details)
     }
@@ -303,6 +308,88 @@ private fun PickTile(title: String, hint: String, bitmap: Bitmap?, onClick: () -
                     Text(title, fontWeight = FontWeight.SemiBold, color = Palette.TextHi, modifier = Modifier.padding(top = 10.dp))
                     Text(hint, fontSize = 12.sp, color = Palette.TextLo, modifier = Modifier.padding(top = 2.dp))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoCard(vm: AppViewModel) {
+    val context = LocalContext.current
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Process video", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+
+            if (vm.processingVideo) {
+                LinearProgressIndicator(
+                    progress = { vm.videoProgress ?: 0f },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    color = Palette.Violet,
+                    trackColor = Palette.Surface2,
+                )
+                Text(vm.videoStatus, fontSize = 13.sp, color = Palette.TextLo)
+                Text("Keep the app open and the screen on while it works.", fontSize = 12.sp, color = Palette.TextLo)
+                OutlinedButton(
+                    onClick = vm::cancelVideo,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Palette.Outline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+                ) { Text("Cancel") }
+            } else {
+                val dur = vm.videoDurationSec
+                val maxStart = (dur - 1f).coerceAtLeast(0f)
+                Text("Start: ${vm.startSec.toInt()} s", fontSize = 13.sp, color = Palette.TextLo)
+                Slider(
+                    value = vm.startSec.coerceIn(0f, maxStart),
+                    onValueChange = { vm.startSec = it },
+                    valueRange = 0f..maxOf(maxStart, 0.01f),
+                    enabled = maxStart > 0f,
+                )
+                val maxLen = (dur - vm.startSec).coerceIn(1f, 60f)
+                Text("Length: ${vm.lengthSec.toInt().coerceAtLeast(1)} s", fontSize = 13.sp, color = Palette.TextLo)
+                Slider(
+                    value = vm.lengthSec.coerceIn(1f, maxLen),
+                    onValueChange = { vm.lengthSec = it },
+                    valueRange = 1f..maxOf(maxLen, 1.01f),
+                    enabled = maxLen > 1f,
+                )
+                Text("Frame rate", fontSize = 13.sp, color = Palette.TextLo)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (f in listOf(10, 15, 24)) {
+                        FilterChip(selected = vm.fps == f, onClick = { vm.fps = f }, label = { Text("$f fps") })
+                    }
+                }
+                val frames = (vm.lengthSec.toInt().coerceAtLeast(1)) * vm.fps
+                Text(
+                    "$frames frames. Each one takes several seconds on this phone, so start with a short clip.",
+                    fontSize = 12.sp, color = Palette.TextLo,
+                )
+                Button(
+                    onClick = vm::processVideo,
+                    enabled = vm.canSwap,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Palette.Teal,
+                        contentColor = Palette.Bg,
+                        disabledContainerColor = Palette.Surface2,
+                        disabledContentColor = Palette.TextLo,
+                    ),
+                ) { Text("Process video", fontWeight = FontWeight.SemiBold) }
+            }
+
+            vm.videoResult?.let { uri ->
+                Text("Saved to Movies/Doppel", fontSize = 13.sp, color = Palette.TextHi)
+                OutlinedButton(
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        context.startActivity(intent)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Palette.Teal),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
+                ) { Text("Play") }
             }
         }
     }

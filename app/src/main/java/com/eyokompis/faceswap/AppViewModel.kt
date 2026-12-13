@@ -37,11 +37,24 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null); private set
     val details = mutableStateListOf<String>()
 
+    // Video processing
+    var videoDurationSec by mutableStateOf(0f); private set
+    var startSec by mutableStateOf(0f)
+    var lengthSec by mutableStateOf(5f)
+    var fps by mutableStateOf(15)
+    /** 0..1 while a video is being processed, null otherwise. */
+    var videoProgress by mutableStateOf<Float?>(null); private set
+    var videoStatus by mutableStateOf(""); private set
+    var videoResult by mutableStateOf<Uri?>(null); private set
+    private var videoUri: Uri? = null
+    @Volatile private var cancelRequested = false
+
     private var sourceImg: Img? = null
     private var frameImg: Img? = null
     private var engine: SwapEngine? = null
 
     val canSwap get() = modelsReady && sourceBitmap != null && frameBitmap != null && !working && !downloading
+    val processingVideo get() = videoProgress != null
     val downloading get() = downloadProgress != null
 
     private fun log(line: String) { details.add(line) }
@@ -76,6 +89,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val frame = mmr.getFrameAtTime(0) ?: throw IllegalStateException("no frame")
             frameImg = Img.fromBitmap(frame)
             frameBitmap = frame
+            videoUri = uri
+            videoDurationSec = secs.toFloat()
+            startSec = 0f
+            lengthSec = minOf(5f, secs.toFloat()).coerceAtLeast(1f)
+            videoResult = null
             error = null
             log("Video ${frame.width}x${frame.height}, ${secs}s")
         } catch (e: Exception) {
@@ -167,5 +185,71 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
         app.contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    fun cancelVideo() { cancelRequested = true }
+
+    fun processVideo() {
+        val src = sourceImg ?: return
+        val uri = videoUri ?: return
+        if (!canSwap) return
+        val chosen = mode
+        val start = startSec
+        val length = lengthSec
+        val rate = fps
+        error = null
+        videoResult = null
+        cancelRequested = false
+        working = true
+        videoProgress = 0f
+        videoStatus = "Preparing…"
+        viewModelScope.launch {
+            val outFile = java.io.File(app.cacheDir, "doppel_out.mp4")
+            try {
+                withContext(Dispatchers.Default) {
+                    val e = engine ?: SwapEngine(app).also { engine = it }
+                    val latent = e.sourceLatent(src, chosen)
+                    VideoProcessor(app).process(
+                        uri, start, length, rate, e, latent, chosen, outFile,
+                        isCancelled = { cancelRequested },
+                    ) { done, total, msPerFrame ->
+                        val remainingSec = (total - done) * msPerFrame / 1000
+                        videoProgress = done.toFloat() / total
+                        videoStatus = "Frame $done of $total · about ${formatDuration(remainingSec)} left"
+                    }
+                }
+                videoStatus = "Saving…"
+                val saved = withContext(Dispatchers.IO) { saveVideoToGallery(outFile, chosen) }
+                videoResult = saved
+                log("Video saved (${chosen.name.lowercase()}, ${length.toInt()} s at $rate fps)")
+            } catch (e: VideoProcessor.Cancelled) {
+                error = "Video processing cancelled."
+            } catch (e: Throwable) {
+                error = "Video failed: ${e.message ?: e::class.java.simpleName}"
+                log("Video error: ${e::class.java.simpleName}: ${e.message}")
+            } finally {
+                outFile.delete()
+                videoProgress = null
+                videoStatus = ""
+                working = false
+            }
+        }
+    }
+
+    private fun formatDuration(totalSec: Long): String {
+        val m = totalSec / 60
+        val s = totalSec % 60
+        return if (m > 0) "${m} min ${s} s" else "${s} s"
+    }
+
+    private fun saveVideoToGallery(file: java.io.File, m: SwapMode): Uri? {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "doppel_${m.name.lowercase()}_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Doppel")
+        }
+        val uri = app.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        app.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+        return uri
     }
 }
