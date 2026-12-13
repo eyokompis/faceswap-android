@@ -40,6 +40,9 @@ class SwapEngine(private val ctx: Context) {
         }
     }
 
+    /** Best raw detector scores from the last detectRobust() call, shown when no face is found. */
+    private var lastScores = ""
+
     private fun largest(faces: List<Face>) = faces.maxByOrNull { it.area }
 
     /**
@@ -48,11 +51,14 @@ class SwapEngine(private val ctx: Context) {
      */
     private fun detectRobust(img: Img): List<Face> {
         val first = detector.detect(img)
+        lastScores = "plain ${"%.2f".format(detector.lastBestScore)}"
         if (first.isNotEmpty()) return first
         val pw = img.w / 2
         val ph = img.h / 2
         val padded = pad(img, pw, ph)
-        return detector.detect(padded, 0.3f).map { f ->
+        val retry = detector.detect(padded, 0.3f)
+        lastScores += ", padded ${"%.2f".format(detector.lastBestScore)}"
+        return retry.map { f ->
             Face(
                 floatArrayOf(f.box[0] - pw, f.box[1] - ph, f.box[2] - pw, f.box[3] - ph),
                 FloatArray(10) { i -> f.kps[i] - (if (i % 2 == 0) pw else ph) },
@@ -78,7 +84,7 @@ class SwapEngine(private val ctx: Context) {
 
     /** Normalised ArcFace identity embedding of the largest face in [photo]. */
     private fun identity(photo: Img): FloatArray {
-        val face = largest(detectRobust(photo)) ?: error("No face found in the source photo")
+        val face = largest(detectRobust(photo)) ?: error("No face found in the source photo (${photo.w}x${photo.h}, best score: $lastScores)")
         val m = Align.frameToCrop(face.kps, 112)
         val blob = Align.crop(photo, m, 112, 127.5f, 127.5f)
         val emb = FloatArray(512)

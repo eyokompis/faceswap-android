@@ -20,6 +20,10 @@ class FaceDetector(private val env: OrtEnvironment, modelPath: String, opts: Ort
     private val size = 640
     private val strides = intArrayOf(8, 16, 32)
 
+    /** Highest raw face score seen by the last detect() call, for diagnostics. */
+    var lastBestScore = 0f
+        private set
+
     fun detect(img: Img, threshold: Float = 0.5f): List<Face> {
         val imRatio = img.h.toFloat() / img.w
         val nw: Int
@@ -72,6 +76,7 @@ class FaceDetector(private val env: OrtEnvironment, modelPath: String, opts: Ort
             "Unexpected detector outputs: ${scores.size}/${boxes.size}/${kpss.size}"
         }
 
+        lastBestScore = scores.maxOfOrNull { arr -> arr.maxOrNull() ?: 0f } ?: 0f
         val found = ArrayList<Face>()
         for (k in 0 until 3) {
             val s = strides[k]

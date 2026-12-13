@@ -276,8 +276,8 @@ private fun PickTile(title: String, hint: String, bitmap: Bitmap?, onClick: () -
                 Image(
                     bitmap = bitmap.asImageBitmap(),
                     contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().background(Color.Black),
                 )
                 Box(
                     Modifier
