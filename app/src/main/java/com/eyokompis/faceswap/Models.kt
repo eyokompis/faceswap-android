@@ -23,11 +23,19 @@ object Models {
         "https://huggingface.co/ezioruan/inswapper_128.onnx/resolve/main/inswapper_128.onnx",
         554,
     )
-    val ALL = listOf(DET, ARC, SWAP)
+    /** Optional 256 px swapper (FaceFusion HyperSwap 1b). */
+    val HYPER = ModelFile(
+        "hyperswap_1b_256.onnx",
+        "https://huggingface.co/facefusion/models-3.3.0/resolve/main/hyperswap_1b_256.onnx",
+        403,
+    )
+
+    val BASE = listOf(DET, ARC, SWAP)
 
     fun dir(ctx: Context): File = File(ctx.filesDir, "models").apply { mkdirs() }
     fun file(ctx: Context, m: ModelFile) = File(dir(ctx), m.name)
-    fun allPresent(ctx: Context) = ALL.all { file(ctx, it).length() > 1_000_000 }
+    fun present(ctx: Context, m: ModelFile) = file(ctx, m).length() > 1_000_000
+    fun allPresent(ctx: Context) = BASE.all { present(ctx, it) }
 
     /** Downloads [m] unless already present. Progress callback gets (bytesDone, bytesTotal). */
     fun download(ctx: Context, m: ModelFile, onProgress: (Long, Long) -> Unit) {
@@ -39,7 +47,7 @@ object Models {
         val conn = URL(m.url).openConnection() as HttpURLConnection
         conn.connectTimeout = 30_000
         conn.readTimeout = 60_000
-        conn.setRequestProperty("User-Agent", "FaceSwapAndroid/0.1")
+        conn.setRequestProperty("User-Agent", "Doppel/0.3")
         try {
             val code = conn.responseCode
             require(code == 200) { "HTTP $code for ${m.name}" }

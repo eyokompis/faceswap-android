@@ -25,6 +25,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var resultInfo by mutableStateOf(""); private set
 
     var modelsReady by mutableStateOf(Models.allPresent(app)); private set
+    var hdReady by mutableStateOf(Models.present(app, Models.HYPER)); private set
+    var mode by mutableStateOf(if (Models.present(app, Models.HYPER)) SwapMode.HD else SwapMode.STANDARD)
+        private set
+
     /** 0..1 while downloading, null otherwise. */
     var downloadProgress by mutableStateOf<Float?>(null); private set
     var downloadLabel by mutableStateOf(""); private set
@@ -37,10 +41,15 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var frameImg: Img? = null
     private var engine: SwapEngine? = null
 
-    val canSwap get() = modelsReady && sourceBitmap != null && frameBitmap != null && !working
+    val canSwap get() = modelsReady && sourceBitmap != null && frameBitmap != null && !working && !downloading
     val downloading get() = downloadProgress != null
 
     private fun log(line: String) { details.add(line) }
+
+    fun selectMode(m: SwapMode) {
+        if (m == SwapMode.HD && !hdReady) return
+        mode = m
+    }
 
     fun setSource(uri: Uri) {
         try {
@@ -79,22 +88,33 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun downloadModels() {
         if (downloading || modelsReady) return
+        runDownload(Models.BASE) { modelsReady = Models.allPresent(app) }
+    }
+
+    fun downloadHd() {
+        if (downloading || hdReady) return
+        runDownload(listOf(Models.HYPER)) {
+            hdReady = Models.present(app, Models.HYPER)
+            if (hdReady) mode = SwapMode.HD
+        }
+    }
+
+    private fun runDownload(files: List<ModelFile>, onDone: () -> Unit) {
         error = null
         viewModelScope.launch {
             try {
                 downloadProgress = 0f
-                val count = Models.ALL.size
-                for ((i, m) in Models.ALL.withIndex()) {
-                    downloadLabel = "Downloading ${i + 1} of $count"
+                for ((i, m) in files.withIndex()) {
+                    downloadLabel = if (files.size > 1) "Downloading ${i + 1} of ${files.size}" else "Downloading HD model"
                     withContext(Dispatchers.IO) {
                         Models.download(app, m) { done, total ->
                             val frac = if (total > 0) done.toFloat() / total else 0f
-                            downloadProgress = (i + frac) / count
+                            downloadProgress = (i + frac) / files.size
                         }
                     }
                 }
-                modelsReady = Models.allPresent(app)
-                log("Models downloaded")
+                onDone()
+                log("Download finished")
             } catch (e: Throwable) {
                 error = "Download failed. Check your connection and try again."
                 log("Download error: ${e.message}")
@@ -108,15 +128,16 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val src = sourceImg ?: return
         val frame = frameImg ?: return
         if (!canSwap) return
+        val chosen = mode
         error = null
         working = true
         viewModelScope.launch {
             try {
                 val outcome = withContext(Dispatchers.Default) {
                     val e = engine ?: SwapEngine(app).also { engine = it }
-                    val latent = e.sourceLatent(src)
+                    val latent = e.sourceLatent(src, chosen)
                     var timing = ""
-                    val out = e.swap(frame, latent) { timing = it }
+                    val out = e.swap(frame, latent, chosen) { timing = it }
                     out to timing
                 }
                 val (img, timing) = outcome
@@ -125,9 +146,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 } else {
                     val bmp = img.toBitmap()
                     resultBitmap = bmp
-                    resultInfo = timing
-                    log(timing)
-                    withContext(Dispatchers.IO) { saveToGallery(bmp) }
+                    resultInfo = (if (chosen == SwapMode.HD) "HD · " else "Standard · ") + timing
+                    log(resultInfo)
+                    withContext(Dispatchers.IO) { saveToGallery(bmp, chosen) }
                 }
             } catch (e: Throwable) {
                 error = "Swap failed: ${e.message ?: e::class.java.simpleName}"
@@ -138,9 +159,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun saveToGallery(bmp: Bitmap) {
+    private fun saveToGallery(bmp: Bitmap, m: SwapMode) {
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "doppel_${System.currentTimeMillis()}.png")
+            put(MediaStore.Images.Media.DISPLAY_NAME, "doppel_${m.name.lowercase()}_${System.currentTimeMillis()}.png")
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Doppel")
         }

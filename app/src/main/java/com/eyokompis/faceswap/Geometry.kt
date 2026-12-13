@@ -56,9 +56,16 @@ object Align {
         70.7299f, 92.2041f,
     )
 
+    /**
+     * Alignment template for a crop of [size] pixels.
+     * 112 is the plain ArcFace template (used by the identity model). Swapper crops (128, 256)
+     * use the "arcface_128" layout: the 112 template shifted 8 px right in a 128 grid, then scaled.
+     * (Scaling the 112 template directly, as an earlier build did, makes the face too large.)
+     */
     fun template(size: Int): FloatArray {
-        val r = size / 112f
-        return FloatArray(10) { ARC112[it] * r }
+        if (size == 112) return ARC112.copyOf()
+        val s = size / 128f
+        return FloatArray(10) { i -> (ARC112[i] + if (i % 2 == 0) 8f else 0f) * s }
     }
 
     /** Transform from frame coordinates to the aligned crop of [size] pixels. */

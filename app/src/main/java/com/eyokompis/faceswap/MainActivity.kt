@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -101,6 +102,7 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
     ) {
         Header()
         ModelsCard(vm)
+        if (vm.modelsReady && !vm.downloading) QualityCard(vm)
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             PickTile("Face", "Clear, front-facing photo", vm.sourceBitmap, onPickFace, Modifier.weight(1f))
@@ -185,6 +187,17 @@ private fun ModelsCard(vm: AppViewModel) {
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
+                vm.downloading -> {
+                    Text(vm.downloadLabel, fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+                    LinearProgressIndicator(
+                        progress = { vm.downloadProgress ?: 0f },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        color = Palette.Teal,
+                        trackColor = Palette.Surface2,
+                    )
+                    Text("Keep the app open. Wi-Fi recommended.", fontSize = 13.sp, color = Palette.TextLo)
+                }
+
                 vm.modelsReady -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(
                         Modifier.size(28.dp).clip(CircleShape).background(Palette.Teal.copy(alpha = 0.18f)),
@@ -196,17 +209,6 @@ private fun ModelsCard(vm: AppViewModel) {
                         Text("Models ready", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
                         Text("Everything runs on this phone", fontSize = 13.sp, color = Palette.TextLo)
                     }
-                }
-
-                vm.downloading -> {
-                    Text(vm.downloadLabel, fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
-                    LinearProgressIndicator(
-                        progress = { vm.downloadProgress ?: 0f },
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                        color = Palette.Teal,
-                        trackColor = Palette.Surface2,
-                    )
-                    Text("Keep the app open. Wi-Fi recommended.", fontSize = 13.sp, color = Palette.TextLo)
                 }
 
                 else -> {
@@ -222,6 +224,40 @@ private fun ModelsCard(vm: AppViewModel) {
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
                     ) { Text("Download") }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QualityCard(vm: AppViewModel) {
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Quality", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = vm.mode == SwapMode.STANDARD,
+                    onClick = { vm.selectMode(SwapMode.STANDARD) },
+                    label = { Text("Standard · 128 px") },
+                )
+                FilterChip(
+                    selected = vm.mode == SwapMode.HD,
+                    onClick = { vm.selectMode(SwapMode.HD) },
+                    enabled = vm.hdReady,
+                    label = { Text("HD · 256 px") },
+                )
+            }
+            if (!vm.hdReady) {
+                Text(
+                    "HD needs one extra download, about 400 MB. Its licence is research-only, so read it before using results for anything but your own tests.",
+                    fontSize = 12.sp, color = Palette.TextLo,
+                )
+                OutlinedButton(
+                    onClick = vm::downloadHd,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Palette.Teal),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
+                ) { Text("Download HD model") }
             }
         }
     }
