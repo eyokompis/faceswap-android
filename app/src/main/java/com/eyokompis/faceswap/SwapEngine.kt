@@ -42,9 +42,43 @@ class SwapEngine(private val ctx: Context) {
 
     private fun largest(faces: List<Face>) = faces.maxByOrNull { it.area }
 
+    /**
+     * Detects faces; if none are found (typical for tight selfies where the face fills the photo),
+     * retries on a copy padded with 50% border on every side and a lower threshold.
+     */
+    private fun detectRobust(img: Img): List<Face> {
+        val first = detector.detect(img)
+        if (first.isNotEmpty()) return first
+        val pw = img.w / 2
+        val ph = img.h / 2
+        val padded = pad(img, pw, ph)
+        return detector.detect(padded, 0.3f).map { f ->
+            Face(
+                floatArrayOf(f.box[0] - pw, f.box[1] - ph, f.box[2] - pw, f.box[3] - ph),
+                FloatArray(10) { i -> f.kps[i] - (if (i % 2 == 0) pw else ph) },
+                f.score,
+            )
+        }
+    }
+
+    /** Copy of [img] with [pw]/[ph] pixels of edge-replicated border on the sides / top and bottom. */
+    private fun pad(img: Img, pw: Int, ph: Int): Img {
+        val nw = img.w + 2 * pw
+        val nh = img.h + 2 * ph
+        val px = IntArray(nw * nh)
+        for (y in 0 until nh) {
+            val sy = (y - ph).coerceIn(0, img.h - 1)
+            for (x in 0 until nw) {
+                val sx = (x - pw).coerceIn(0, img.w - 1)
+                px[y * nw + x] = img.px[sy * img.w + sx]
+            }
+        }
+        return Img(nw, nh, px)
+    }
+
     /** Normalised ArcFace identity embedding of the largest face in [photo]. */
     private fun identity(photo: Img): FloatArray {
-        val face = largest(detector.detect(photo)) ?: error("No face found in the source photo")
+        val face = largest(detectRobust(photo)) ?: error("No face found in the source photo")
         val m = Align.frameToCrop(face.kps, 112)
         val blob = Align.crop(photo, m, 112, 127.5f, 127.5f)
         val emb = FloatArray(512)
@@ -76,7 +110,7 @@ class SwapEngine(private val ctx: Context) {
     /** Swaps the largest face found in [frame]. Returns null if no face was detected. */
     fun swap(frame: Img, latent: FloatArray, mode: SwapMode, log: (String) -> Unit = {}): Img? {
         val t0 = System.nanoTime()
-        val face = largest(detector.detect(frame))
+        val face = largest(detectRobust(frame))
         val t1 = System.nanoTime()
         if (face == null) return null
 
