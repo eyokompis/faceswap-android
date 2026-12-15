@@ -155,15 +155,18 @@ class SwapEngine(private val ctx: Context) {
         } else {
             missed = 0
             val held = prevKps
+            var cur: Face = face
             if (tracking && held != null && rot == lastRot) {
-                val eye = kotlin.math.hypot(face.kps[2] - face.kps[0], face.kps[3] - face.kps[1])
-                val move = kotlin.math.hypot(face.kps[0] - held[0], face.kps[1] - held[1])
+                val nk = cur.kps
+                val eye = kotlin.math.hypot(nk[2] - nk[0], nk[3] - nk[1])
+                val move = kotlin.math.hypot(nk[0] - held[0], nk[1] - held[1])
                 if (eye > 0f && move < eye * 0.5f) {
-                    val k = FloatArray(10) { i -> held[i] + (face.kps[i] - held[i]) * SMOOTH }
-                    face = Face(face.box, k, face.score)
+                    val k = FloatArray(10) { i -> held[i] + (nk[i] - held[i]) * SMOOTH }
+                    cur = Face(cur.box, k, cur.score)
                 }
             }
-            prevKps = face.kps
+            face = cur
+            prevKps = cur.kps
             lastRot = rot
         }
 
