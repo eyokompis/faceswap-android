@@ -122,6 +122,8 @@ class VideoProcessor(private val ctx: Context) {
                 }
             }
 
+            engine.resetTracking()
+            engine.tracking = true
             val t0 = System.nanoTime()
             var lastBmp: Bitmap = firstBmp
             for (i in 0 until total) {
@@ -149,6 +151,7 @@ class VideoProcessor(private val ctx: Context) {
                 }
             }
         } finally {
+            engine.tracking = false
             try { encoder?.stop() } catch (_: Exception) {}
             try { encoder?.release() } catch (_: Exception) {}
             try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}

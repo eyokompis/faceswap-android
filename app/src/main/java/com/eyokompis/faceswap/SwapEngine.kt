@@ -113,13 +113,92 @@ class SwapEngine(private val ctx: Context) {
         return latent
     }
 
-    /** Swaps the largest face found in [frame]. Returns null if no face was detected. */
+    // --- Video tracking: rotation fallback, dropout hold and landmark smoothing ---
+
+    /** Set by the video processor so frames are treated as a sequence. */
+    var tracking = false
+    private var lastRot = 0
+    private var prevKps: FloatArray? = null
+    private var missed = 0
+
+    fun resetTracking() {
+        lastRot = 0
+        prevKps = null
+        missed = 0
+    }
+
+    /**
+     * Swaps the largest face found in [frame]. If no face is found upright, tries the frame turned
+     * 180/90/270 degrees (faces that are upside down or sideways) and turns the result back.
+     * While [tracking], a briefly lost face reuses the previous position and landmarks are smoothed.
+     * Returns null if no face could be found.
+     */
     fun swap(frame: Img, latent: FloatArray, mode: SwapMode, log: (String) -> Unit = {}): Img? {
         val t0 = System.nanoTime()
-        val face = largest(detectRobust(frame))
-        val t1 = System.nanoTime()
-        if (face == null) return null
+        val order = listOf(lastRot) + listOf(0, 180, 90, 270).filter { it != lastRot }
+        var face: Face? = null
+        var rot = 0
+        var work = frame
+        for ((n, r) in order.withIndex()) {
+            val img = if (r == 0) frame else rotate(frame, r)
+            val f = largest(if (n == 0) detectRobust(img) else detector.detect(img))
+            if (f != null) { face = f; rot = r; work = img; break }
+        }
 
+        if (face == null) {
+            val held = prevKps
+            if (!tracking || held == null || missed >= HOLD_FRAMES) return null
+            missed++
+            rot = lastRot
+            work = if (rot == 0) frame else rotate(frame, rot)
+            face = Face(floatArrayOf(0f, 0f, 0f, 0f), held, 0f)
+        } else {
+            missed = 0
+            val held = prevKps
+            if (tracking && held != null && rot == lastRot) {
+                val eye = kotlin.math.hypot(face.kps[2] - face.kps[0], face.kps[3] - face.kps[1])
+                val move = kotlin.math.hypot(face.kps[0] - held[0], face.kps[1] - held[1])
+                if (eye > 0f && move < eye * 0.5f) {
+                    val k = FloatArray(10) { i -> held[i] + (face.kps[i] - held[i]) * SMOOTH }
+                    face = Face(face.box, k, face.score)
+                }
+            }
+            prevKps = face.kps
+            lastRot = rot
+        }
+
+        val t1 = System.nanoTime()
+        log("detect ${(t1 - t0) / 1_000_000} ms" + if (rot != 0) ", face turned $rot°" else "")
+        val swapped = swapOn(work, face, latent, mode, log)
+        return if (rot == 0) swapped else rotate(swapped, (360 - rot) % 360)
+    }
+
+    /** Rotates [img] clockwise by [deg] (90, 180 or 270). */
+    private fun rotate(img: Img, deg: Int): Img {
+        val w = img.w
+        val h = img.h
+        return when (deg) {
+            180 -> {
+                val px = IntArray(w * h)
+                for (i in px.indices) px[i] = img.px[w * h - 1 - i]
+                Img(w, h, px)
+            }
+            90 -> {
+                val px = IntArray(w * h)
+                for (y in 0 until w) for (x in 0 until h) px[y * h + x] = img.px[(h - 1 - x) * w + y]
+                Img(h, w, px)
+            }
+            270 -> {
+                val px = IntArray(w * h)
+                for (y in 0 until w) for (x in 0 until h) px[y * h + x] = img.px[x * w + (w - 1 - y)]
+                Img(h, w, px)
+            }
+            else -> img
+        }
+    }
+
+    private fun swapOn(frame: Img, face: Face, latent: FloatArray, mode: SwapMode, log: (String) -> Unit): Img {
+        val t1 = System.nanoTime()
         val size = if (mode == SwapMode.HD) 256 else 128
         val m = Align.frameToCrop(face.kps, size)
         val blob = if (mode == SwapMode.HD) Align.crop(frame, m, size, 127.5f, 127.5f)
@@ -143,7 +222,7 @@ class SwapEngine(private val ctx: Context) {
         val t2 = System.nanoTime()
         val out = paste(frame, fake, m, size)
         val t3 = System.nanoTime()
-        log("detect ${(t1 - t0) / 1_000_000} ms, swap ${(t2 - t1) / 1_000_000} ms, blend ${(t3 - t2) / 1_000_000} ms")
+        log("swap ${(t2 - t1) / 1_000_000} ms, blend ${(t3 - t2) / 1_000_000} ms")
         return out
     }
 
@@ -254,5 +333,9 @@ class SwapEngine(private val ctx: Context) {
     private companion object {
         /** 0 = off, 1 = fully match the original's average colour. */
         const val COLOUR_MATCH = 0.7f
+        /** How many frames in a row a lost face is carried over from the previous position. */
+        const val HOLD_FRAMES = 5
+        /** Weight of the new landmarks when smoothing (1 = no smoothing). */
+        const val SMOOTH = 0.6f
     }
 }
