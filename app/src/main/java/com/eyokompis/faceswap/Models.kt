@@ -30,6 +30,13 @@ object Models {
         403,
     )
 
+    /** Optional occlusion model (xseg_1, DeepFaceLab, GPL-3.0): keeps mouth objects, hands and glasses in front of the face. */
+    val OCC = ModelFile(
+        "xseg_1.onnx",
+        "https://huggingface.co/facefusion/models-3.1.0/resolve/main/xseg_1.onnx",
+        70,
+    )
+
     val BASE = listOf(DET, ARC, SWAP)
 
     fun dir(ctx: Context): File = File(ctx.filesDir, "models").apply { mkdirs() }

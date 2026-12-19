@@ -27,6 +27,58 @@ class SwapEngine(private val ctx: Context) {
     private var stdSession: OrtSession? = null
     private var hdSession: OrtSession? = null
     private var emap: FloatArray? = null
+    private var occSession: OrtSession? = null
+
+    /** Use the occlusion model when it has been downloaded. */
+    var useOcclusion = true
+
+    /** 256x256 mask in the aligned crop: 1 = visible face, 0 = something in front of it. */
+    private fun occlusionMask(frame: Img, face: Face): FloatArray {
+        val sess = occSession ?: env.createSession(Models.file(ctx, Models.OCC).path, opts()).also { occSession = it }
+        val n = 256
+        val plane = n * n
+        val m = Align.frameToCrop(face.kps, n)
+        val chw = Align.crop(frame, m, n, 0f, 255f) // RGB, 0..1
+        val nhwc = FloatArray(plane * 3)
+        for (o in 0 until plane) { // the model expects BGR
+            nhwc[o * 3] = chw[2 * plane + o]
+            nhwc[o * 3 + 1] = chw[plane + o]
+            nhwc[o * 3 + 2] = chw[o]
+        }
+        val raw = FloatArray(plane)
+        tensor(env, nhwc, longArrayOf(1, n.toLong(), n.toLong(), 3)).use { input ->
+            sess.run(mapOf(sess.inputNames.first() to input)).use { res ->
+                val fb = (res[0] as OnnxTensor).floatBuffer
+                require(fb.remaining() == plane) { "Unexpected occluder output size ${fb.remaining()}" }
+                fb.get(raw)
+            }
+        }
+        for (i in raw.indices) raw[i] = raw[i].coerceIn(0f, 1f)
+        // Gaussian blur (sigma 5), then stretch 0.5..1 to 0..1 so edges are soft but the core stays solid.
+        val r = 15
+        val k = FloatArray(2 * r + 1) { i -> kotlin.math.exp(-((i - r) * (i - r)) / (2f * 25f)) }
+        val ks = k.sum()
+        for (i in k.indices) k[i] /= ks
+        val tmp = FloatArray(plane)
+        for (y in 0 until n) for (x in 0 until n) {
+            var a = 0f
+            for (i in -r..r) a += raw[y * n + (x + i).coerceIn(0, n - 1)] * k[i + r]
+            tmp[y * n + x] = a
+        }
+        for (y in 0 until n) for (x in 0 until n) {
+            var a = 0f
+            for (i in -r..r) a += tmp[(y + i).coerceIn(0, n - 1) * n + x] * k[i + r]
+            raw[y * n + x] = (a.coerceIn(0.5f, 1f) - 0.5f) * 2f
+        }
+        return raw
+    }
+
+    private fun occAt(occ: FloatArray, u: Float, v: Float, size: Int): Float {
+        val s = 256f / size
+        val x = (u * s).toInt().coerceIn(0, 255)
+        val y = (v * s).toInt().coerceIn(0, 255)
+        return occ[y * 256 + x]
+    }
 
     /** Only one swapper is kept in memory at a time. */
     private fun session(mode: SwapMode): OrtSession = when (mode) {
@@ -223,9 +275,13 @@ class SwapEngine(private val ctx: Context) {
         }
         if (mode == SwapMode.HD) for (i in fake.indices) fake[i] = fake[i] * 0.5f + 0.5f // -1..1 -> 0..1
         val t2 = System.nanoTime()
-        val out = paste(frame, fake, m, size)
+        val occ = if (useOcclusion && Models.present(ctx, Models.OCC)) {
+            try { occlusionMask(frame, face) } catch (e: Throwable) { log("occluder: ${e.message}"); null }
+        } else null
+        val tOcc = System.nanoTime()
+        val out = paste(frame, fake, m, size, occ)
         val t3 = System.nanoTime()
-        log("swap ${(t2 - t1) / 1_000_000} ms, blend ${(t3 - t2) / 1_000_000} ms")
+        log("swap ${(t2 - t1) / 1_000_000} ms, occluder ${(tOcc - t2) / 1_000_000} ms, blend ${(t3 - t2) / 1_000_000} ms")
         return out
     }
 
@@ -248,7 +304,7 @@ class SwapEngine(private val ctx: Context) {
         }
     }
 
-    private fun paste(frame: Img, fake: FloatArray, frameToCrop: Sim, size: Int): Img {
+    private fun paste(frame: Img, fake: FloatArray, frameToCrop: Sim, size: Int, occ: FloatArray?): Img {
         val out = frame.copy()
         val cropToFrame = frameToCrop.inverse()
 
@@ -281,6 +337,7 @@ class SwapEngine(private val ctx: Context) {
                 val v = frameToCrop.y(x.toFloat(), y.toFloat())
                 if (u < 0f || v < 0f || u > last || v > last) continue
                 if (mask(u, v, size) < 0.5f) continue
+                if (occ != null && occAt(occ, u, v, size) < 0.5f) continue
                 sampleFake(fake, size, u, v, gen)
                 val px = frame.px[y * frame.w + x]
                 for (c in 0 until 3) {
@@ -299,7 +356,9 @@ class SwapEngine(private val ctx: Context) {
                 val u = frameToCrop.x(x.toFloat(), y.toFloat())
                 val v = frameToCrop.y(x.toFloat(), y.toFloat())
                 if (u < 0f || v < 0f || u > last || v > last) continue
-                val alpha = mask(u, v, size)
+                var alpha = mask(u, v, size)
+                if (alpha <= 0f) continue
+                if (occ != null) alpha *= occAt(occ, u, v, size)
                 if (alpha <= 0f) continue
                 sampleFake(fake, size, u, v, gen)
                 val px = out.px[y * frame.w + x]

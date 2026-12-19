@@ -26,6 +26,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     var modelsReady by mutableStateOf(Models.allPresent(app)); private set
     var hdReady by mutableStateOf(Models.present(app, Models.HYPER)); private set
+    var occReady by mutableStateOf(Models.present(app, Models.OCC)); private set
+    var useOcclusion by mutableStateOf(true)
     var mode by mutableStateOf(if (Models.present(app, Models.HYPER)) SwapMode.HD else SwapMode.STANDARD)
         private set
 
@@ -108,7 +110,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun downloadModels() {
         if (downloading || modelsReady) return
-        runDownload(Models.BASE) { modelsReady = Models.allPresent(app) }
+        runDownload(Models.BASE, "Downloading models") { modelsReady = Models.allPresent(app) }
     }
 
     fun downloadHd() {
@@ -119,13 +121,20 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun runDownload(files: List<ModelFile>, onDone: () -> Unit) {
+    fun downloadOcc() {
+        if (downloading || occReady) return
+        runDownload(listOf(Models.OCC), "Downloading occlusion model") {
+            occReady = Models.present(app, Models.OCC)
+        }
+    }
+
+    private fun runDownload(files: List<ModelFile>, label: String = "Downloading HD model", onDone: () -> Unit) {
         error = null
         viewModelScope.launch {
             try {
                 downloadProgress = 0f
                 for ((i, m) in files.withIndex()) {
-                    downloadLabel = if (files.size > 1) "Downloading ${i + 1} of ${files.size}" else "Downloading HD model"
+                    downloadLabel = if (files.size > 1) "Downloading ${i + 1} of ${files.size}" else label
                     withContext(Dispatchers.IO) {
                         Models.download(app, m) { done, total ->
                             val frac = if (total > 0) done.toFloat() / total else 0f
@@ -153,8 +162,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         working = true
         viewModelScope.launch {
             try {
+                engine?.useOcclusion = useOcclusion
                 val outcome = withContext(Dispatchers.Default) {
                     val e = engine ?: SwapEngine(app).also { engine = it }
+                    e.useOcclusion = useOcclusion
                     val latent = e.sourceLatent(src, chosen)
                     var timing = ""
                     val out = e.swap(frame, latent, chosen) { timing = it }
@@ -211,6 +222,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             try {
                 withContext(Dispatchers.Default) {
                     val e = engine ?: SwapEngine(app).also { engine = it }
+                    e.useOcclusion = useOcclusion
                     val latent = e.sourceLatent(src, chosen)
                     VideoProcessor(app).process(
                         uri, start, length, rate, e, latent, chosen, outFile,

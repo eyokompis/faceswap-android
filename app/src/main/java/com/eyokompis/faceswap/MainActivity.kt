@@ -275,6 +275,23 @@ private fun QualityCard(vm: AppViewModel) {
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
                 ) { Text("Download HD model") }
             }
+            if (!vm.occReady) {
+                Text(
+                    "Things in front of the face (a hand, food, a mic) can end up behind the new face. A small extra model, about 70 MB, fixes that. Licence: GPL-3.0.",
+                    fontSize = 12.sp, color = Palette.TextLo,
+                )
+                OutlinedButton(
+                    onClick = vm::downloadOcc,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Palette.Teal),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
+                ) { Text("Download occlusion model") }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.Switch(checked = vm.useOcclusion, onCheckedChange = { vm.useOcclusion = it })
+                    Text("Keep objects in front of the face", fontSize = 13.sp, color = Palette.TextHi)
+                }
+            }
         }
     }
 }
