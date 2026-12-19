@@ -24,6 +24,8 @@ class FaceDetector(private val env: OrtEnvironment, modelPath: String, opts: Ort
     var lastBestScore = 0f
         private set
 
+    fun close() { session.close() }
+
     fun detect(img: Img, threshold: Float = 0.5f): List<Face> {
         val imRatio = img.h.toFloat() / img.w
         val nw: Int

@@ -19,10 +19,32 @@ class SwapEngine(private val ctx: Context) {
 
     private val env = OrtEnvironment.getEnvironment()
 
-    private fun opts() = OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) }
+    var config: ExecConfig = ExecConfig.load(ctx)
+        private set
 
-    private val detector = FaceDetector(env, Models.file(ctx, Models.DET).path, opts())
-    private val arc = env.createSession(Models.file(ctx, Models.ARC).path, opts())
+    private fun opts() = config.options()
+
+    private var detector = FaceDetector(env, Models.file(ctx, Models.DET).path, opts())
+    private var arc = env.createSession(Models.file(ctx, Models.ARC).path, opts())
+
+    /** Switches execution provider / thread count; all sessions are rebuilt with it. */
+    fun applyConfig(c: ExecConfig) {
+        val old = config
+        stdSession?.close(); stdSession = null
+        hdSession?.close(); hdSession = null
+        occSession?.close(); occSession = null
+        detector.close(); arc.close()
+        config = c
+        try {
+            detector = FaceDetector(env, Models.file(ctx, Models.DET).path, opts())
+            arc = env.createSession(Models.file(ctx, Models.ARC).path, opts())
+        } catch (e: Throwable) {
+            config = old
+            detector = FaceDetector(env, Models.file(ctx, Models.DET).path, opts())
+            arc = env.createSession(Models.file(ctx, Models.ARC).path, opts())
+            throw e
+        }
+    }
 
     private var stdSession: OrtSession? = null
     private var hdSession: OrtSession? = null

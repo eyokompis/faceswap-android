@@ -53,6 +53,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var videoUri: Uri? = null
     @Volatile private var cancelRequested = false
 
+    // Speed test
+    var benchRunning by mutableStateOf(false); private set
+    val benchLines = mutableStateListOf<String>()
+    var execLabel by mutableStateOf(ExecConfig.load(app).label); private set
+
     private var sourceImg: Img? = null
     private var frameImg: Img? = null
     private var engine: SwapEngine? = null
@@ -198,6 +203,74 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
         app.contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    fun benchmark() {
+        val src = sourceImg ?: return
+        val frame = frameImg ?: return
+        if (!canSwap) return
+        val chosen = mode
+        benchRunning = true
+        working = true
+        benchLines.clear()
+        error = null
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.Default) {
+                    val e = engine ?: SwapEngine(app).also { engine = it }
+                    e.useOcclusion = useOcclusion
+                    val candidates = listOf(
+                        ExecConfig("CPU", 4), ExecConfig("CPU", 3), ExecConfig("CPU", 5),
+                        ExecConfig("XNNPACK", 4), ExecConfig("XNNPACK", 3), ExecConfig("NNAPI", 4),
+                    )
+                    var baseline: Img? = null
+                    var best: Pair<ExecConfig, Long>? = null
+                    for (c in candidates) {
+                        benchLines.add("${c.label}: testing…")
+                        val idx = benchLines.size - 1
+                        try {
+                            e.applyConfig(c)
+                            val latent = e.sourceLatent(src, chosen)
+                            e.swap(frame, latent, chosen) // warm-up (includes model compile)
+                            val t0 = System.nanoTime()
+                            var out: Img? = null
+                            repeat(2) { out = e.swap(frame, latent, chosen) }
+                            val ms = (System.nanoTime() - t0) / 2_000_000
+                            val o = out ?: throw IllegalStateException("no face in test frame")
+                            if (baseline == null) baseline = o
+                            val diff = meanDiff(baseline!!, o)
+                            val ok = diff < 4.0
+                            benchLines[idx] = "${c.label}: $ms ms/frame" + if (ok) "" else " (output differs, skipped)"
+                            if (ok && (best == null || ms < best!!.second)) best = c to ms
+                        } catch (t: Throwable) {
+                            benchLines[idx] = "${c.label}: not usable (${t.message?.take(60) ?: t::class.java.simpleName})"
+                        }
+                    }
+                    val pick = best?.first ?: ExecConfig.DEFAULT
+                    e.applyConfig(pick)
+                    ExecConfig.save(app, pick)
+                    execLabel = pick.label
+                    benchLines.add("Using: ${pick.label}" + (best?.let { " (${it.second} ms/frame)" } ?: ""))
+                }
+            } catch (t: Throwable) {
+                error = "Speed test failed: ${t.message ?: t::class.java.simpleName}"
+            } finally {
+                benchRunning = false
+                working = false
+            }
+        }
+    }
+
+    private fun meanDiff(a: Img, b: Img): Double {
+        if (a.w != b.w || a.h != b.h) return 255.0
+        var sum = 0L
+        for (i in a.px.indices) {
+            val p = a.px[i]; val q = b.px[i]
+            sum += kotlin.math.abs(((p shr 16) and 255) - ((q shr 16) and 255)) +
+                kotlin.math.abs(((p shr 8) and 255) - ((q shr 8) and 255)) +
+                kotlin.math.abs((p and 255) - (q and 255))
+        }
+        return sum / (3.0 * a.px.size)
     }
 
     fun cancelVideo() { cancelRequested = true }

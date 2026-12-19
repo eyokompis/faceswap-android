@@ -275,6 +275,19 @@ private fun QualityCard(vm: AppViewModel) {
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
                 ) { Text("Download HD model") }
             }
+            Text("Speed: ${vm.execLabel}", fontSize = 12.sp, color = Palette.TextLo)
+            OutlinedButton(
+                onClick = vm::benchmark,
+                enabled = vm.canSwap,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Palette.Outline),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+            ) { Text(if (vm.benchRunning) "Testing…" else "Run speed test") }
+            for (line in vm.benchLines) Text(line, fontSize = 12.sp, color = Palette.TextLo)
+            Text(
+                "Needs a face photo and a video loaded. Takes a few minutes; the fastest setting is saved.",
+                fontSize = 11.sp, color = Palette.TextLo,
+            )
             if (!vm.occReady) {
                 Text(
                     "Things in front of the face (a hand, food, a mic) can end up behind the new face. A small extra model, about 70 MB, fixes that. Licence: GPL-3.0.",
