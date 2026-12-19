@@ -159,6 +159,11 @@ class SwapEngine(private val ctx: Context) {
     /** Normalised ArcFace identity embedding of the largest face in [photo]. */
     private fun identity(photo: Img): FloatArray {
         val face = largest(detectRobust(photo)) ?: error("No face found in the source photo (${photo.w}x${photo.h}, best score: $lastScores)")
+        return embed(photo, face)
+    }
+
+    /** Normalised ArcFace embedding of [face] in [photo]. */
+    private fun embed(photo: Img, face: Face): FloatArray {
         val m = Align.frameToCrop(face.kps, 112)
         val blob = Align.crop(photo, m, 112, 127.5f, 127.5f)
         val emb = FloatArray(512)
@@ -185,6 +190,49 @@ class SwapEngine(private val ctx: Context) {
         }
         normalise(latent)
         return latent
+    }
+
+    // --- Choosing which face to swap ---
+
+    /** Identity of the person to swap in the video; null = swap the largest face. */
+    var targetEmb: FloatArray? = null
+
+    /** All faces in [frame] (upright), largest first. */
+    fun detectFaces(frame: Img): List<Face> = detectRobust(frame).sortedByDescending { it.area }.take(6)
+
+    fun setTarget(frame: Img, face: Face?) {
+        targetEmb = face?.let { embed(frame, it) }
+    }
+
+    private fun sim(a: FloatArray, b: FloatArray): Float {
+        var d = 0f
+        for (i in a.indices) d += a[i] * b[i]
+        return d
+    }
+
+    private fun center(k: FloatArray) = (k[0] + k[2] + k[4] + k[6] + k[8]) / 5f to (k[1] + k[3] + k[5] + k[7] + k[9]) / 5f
+
+    /** Picks the face to swap among [faces]: the chosen person if one was selected, else the largest. */
+    private fun choose(img: Img, faces: List<Face>): Face? {
+        if (faces.isEmpty()) return null
+        val target = targetEmb ?: return largest(faces)
+        val prev = prevKps
+        if (tracking && prev != null) {
+            val eye = kotlin.math.hypot(prev[2] - prev[0], prev[3] - prev[1])
+            val (px, py) = center(prev)
+            val near = faces.filter {
+                val (cx, cy) = center(it.kps)
+                kotlin.math.hypot(cx - px, cy - py) < eye * 1.5f
+            }
+            if (near.size == 1) return near[0] // same person as in the previous frame
+        }
+        var best: Face? = null
+        var bestSim = MIN_SIM
+        for (f in faces) {
+            val s = sim(target, embed(img, f))
+            if (s > bestSim) { bestSim = s; best = f }
+        }
+        return best
     }
 
     // --- Video tracking: rotation fallback, dropout hold and landmark smoothing ---
@@ -215,7 +263,7 @@ class SwapEngine(private val ctx: Context) {
         var work = frame
         for ((n, r) in order.withIndex()) {
             val img = if (r == 0) frame else rotate(frame, r)
-            val f = largest(if (n == 0) detectRobust(img) else detector.detect(img))
+            val f = choose(img, if (n == 0) detectRobust(img) else detector.detect(img))
             if (f != null) { face = f; rot = r; work = img; break }
         }
 
@@ -419,6 +467,7 @@ class SwapEngine(private val ctx: Context) {
         const val COLOUR_MATCH = 0.7f
         /** How many frames in a row a lost face is carried over from the previous position. */
         const val HOLD_FRAMES = 5
+        const val MIN_SIM = 0.25f
         /** Weight of the new landmarks when smoothing (1 = no smoothing). */
         const val SMOOTH = 0.6f
     }

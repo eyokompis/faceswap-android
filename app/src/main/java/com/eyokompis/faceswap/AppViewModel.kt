@@ -53,6 +53,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var videoUri: Uri? = null
     @Volatile private var cancelRequested = false
 
+    // Face choice in the video
+    var faceChoices by mutableStateOf<List<Bitmap>>(emptyList()); private set
+    var selectedFace by mutableStateOf(0); private set
+    var scanning by mutableStateOf(false); private set
+    private var sceneFaces: List<Face> = emptyList()
+
     // Speed test
     var benchRunning by mutableStateOf(false); private set
     val benchLines = mutableStateListOf<String>()
@@ -62,7 +68,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var frameImg: Img? = null
     private var engine: SwapEngine? = null
 
-    val canSwap get() = modelsReady && sourceBitmap != null && frameBitmap != null && !working && !downloading
+    val canSwap get() = modelsReady && sourceBitmap != null && frameBitmap != null && !working && !downloading && !scanning
     val processingVideo get() = videoProgress != null
     val downloading get() = downloadProgress != null
 
@@ -105,6 +111,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             videoResult = null
             error = null
             log("Video ${frame.width}x${frame.height}, ${secs}s")
+            faceChoices = emptyList(); sceneFaces = emptyList(); selectedFace = 0
+            engine?.targetEmb = null
+            scanFaces()
         } catch (e: Exception) {
             error = "Could not read that video."
             log("Video error: ${e.message}")
@@ -113,9 +122,54 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Finds the faces in the video's first frame so the person to swap can be chosen. */
+    fun scanFaces() {
+        val img = frameImg ?: return
+        val bmp = frameBitmap ?: return
+        if (!modelsReady || scanning) return
+        scanning = true
+        viewModelScope.launch {
+            try {
+                val crops = withContext(Dispatchers.Default) {
+                    val e = engine ?: SwapEngine(app).also { engine = it }
+                    val faces = e.detectFaces(img)
+                    sceneFaces = faces
+                    e.setTarget(img, faces.firstOrNull())
+                    faces.map { f ->
+                        val bw = f.box[2] - f.box[0]; val bh = f.box[3] - f.box[1]
+                        val x0 = (f.box[0] - bw * 0.4f).toInt().coerceIn(0, bmp.width - 2)
+                        val y0 = (f.box[1] - bh * 0.4f).toInt().coerceIn(0, bmp.height - 2)
+                        val x1 = (f.box[2] + bw * 0.4f).toInt().coerceIn(x0 + 1, bmp.width)
+                        val y1 = (f.box[3] + bh * 0.4f).toInt().coerceIn(y0 + 1, bmp.height)
+                        Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0)
+                    }
+                }
+                faceChoices = crops
+                selectedFace = 0
+                log("Faces in first frame: ${crops.size}")
+            } catch (t: Throwable) {
+                log("Face scan: ${t.message}")
+            } finally {
+                scanning = false
+            }
+        }
+    }
+
+    fun selectFace(i: Int) {
+        val img = frameImg ?: return
+        val f = sceneFaces.getOrNull(i) ?: return
+        selectedFace = i
+        scanning = true
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.Default) { engine?.setTarget(img, f) }
+            } finally { scanning = false }
+        }
+    }
+
     fun downloadModels() {
         if (downloading || modelsReady) return
-        runDownload(Models.BASE, "Downloading models") { modelsReady = Models.allPresent(app) }
+        runDownload(Models.BASE, "Downloading models") { modelsReady = Models.allPresent(app); scanFaces() }
     }
 
     fun downloadHd() {

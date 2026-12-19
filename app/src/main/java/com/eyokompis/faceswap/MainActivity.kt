@@ -13,7 +13,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -123,6 +125,8 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
             PickTile("Video", "The clip to edit", vm.frameBitmap, onPickVideo, Modifier.weight(1f))
         }
 
+        if (vm.faceChoices.size > 1) FaceChooser(vm)
+
         Button(
             onClick = vm::swap,
             enabled = vm.canSwap,
@@ -152,6 +156,31 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
         if (vm.frameBitmap != null && vm.modelsReady) VideoCard(vm)
 
         Details(vm.details)
+    }
+}
+
+@Composable
+private fun FaceChooser(vm: AppViewModel) {
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Who to swap in the video", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                vm.faceChoices.forEachIndexed { i, bmp ->
+                    val sel = vm.selectedFace == i
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Face ${i + 1}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(if (sel) 3.dp else 1.dp, if (sel) Palette.Teal else Palette.Outline, RoundedCornerShape(14.dp))
+                            .clickable(enabled = !vm.working) { vm.selectFace(i) },
+                    )
+                }
+            }
+            Text("Tap the person. The app follows them through the clip and leaves everyone else alone.", fontSize = 12.sp, color = Palette.TextLo)
+        }
     }
 }
 
