@@ -42,6 +42,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var startSec by mutableStateOf(0f)
     var lengthSec by mutableStateOf(5f)
     var fps by mutableStateOf(15)
+    /** Keep the screen on while processing (can be faster than background mode on some phones). */
+    var keepScreenOn by mutableStateOf(false)
     /** 0..1 while a video is being processed, null otherwise. */
     var videoProgress by mutableStateOf<Float?>(null); private set
     var videoStatus by mutableStateOf(""); private set
@@ -203,6 +205,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         working = true
         videoProgress = 0f
         videoStatus = "Preparing…"
+        try { ProcessingService.start(app) } catch (e: Throwable) { log("Service: ${e.message}") }
         viewModelScope.launch {
             val outFile = java.io.File(app.cacheDir, "doppel_out.mp4")
             try {
@@ -216,19 +219,23 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         val remainingSec = (total - done) * msPerFrame / 1000
                         videoProgress = done.toFloat() / total
                         videoStatus = "Frame $done of $total · about ${formatDuration(remainingSec)} left"
+                        ProcessingService.update(app, videoStatus, (done * 100 / total))
                     }
                 }
                 videoStatus = "Saving…"
                 val saved = withContext(Dispatchers.IO) { saveVideoToGallery(outFile, chosen) }
                 videoResult = saved
                 log("Video saved (${chosen.name.lowercase()}, ${length.toInt()} s at $rate fps)")
+                ProcessingService.done(app, "Video finished. Saved to Movies/Doppel.")
             } catch (e: VideoProcessor.Cancelled) {
                 error = "Video processing cancelled."
             } catch (e: Throwable) {
                 error = "Video failed: ${e.message ?: e::class.java.simpleName}"
+                ProcessingService.done(app, "Video failed.")
                 log("Video error: ${e::class.java.simpleName}: ${e.message}")
             } finally {
                 outFile.delete()
+                ProcessingService.stop(app)
                 videoProgress = null
                 videoStatus = ""
                 working = false

@@ -74,7 +74,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
         setContent {
+            val keepOn = vm.keepScreenOn && vm.processingVideo
+            androidx.compose.runtime.LaunchedEffect(keepOn) {
+                if (keepOn) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
             DoppelTheme {
                 val pickFace = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                     uri?.let(vm::setSource)
@@ -314,6 +325,17 @@ private fun PickTile(title: String, hint: String, bitmap: Bitmap?, onClick: () -
 }
 
 @Composable
+private fun KeepScreenRow(vm: AppViewModel) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        androidx.compose.material3.Switch(checked = vm.keepScreenOn, onCheckedChange = { vm.keepScreenOn = it })
+        Column {
+            Text("Keep screen on", fontSize = 13.sp, color = Palette.TextHi)
+            Text("Off: runs in the background. On: may be faster.", fontSize = 11.sp, color = Palette.TextLo)
+        }
+    }
+}
+
+@Composable
 private fun VideoCard(vm: AppViewModel) {
     val context = LocalContext.current
     Card {
@@ -328,7 +350,12 @@ private fun VideoCard(vm: AppViewModel) {
                     trackColor = Palette.Surface2,
                 )
                 Text(vm.videoStatus, fontSize = 13.sp, color = Palette.TextLo)
-                Text("Keep the app open and the screen on while it works.", fontSize = 12.sp, color = Palette.TextLo)
+                Text(
+                    if (vm.keepScreenOn) "Screen stays on. Keep Doppel open."
+                    else "You can leave the app or turn the screen off. Progress shows in the notification.",
+                    fontSize = 12.sp, color = Palette.TextLo,
+                )
+                KeepScreenRow(vm)
                 OutlinedButton(
                     onClick = vm::cancelVideo,
                     shape = RoundedCornerShape(12.dp),
@@ -359,6 +386,7 @@ private fun VideoCard(vm: AppViewModel) {
                         FilterChip(selected = vm.fps == f, onClick = { vm.fps = f }, label = { Text("$f fps") })
                     }
                 }
+                KeepScreenRow(vm)
                 val frames = (vm.lengthSec.toInt().coerceAtLeast(1)) * vm.fps
                 Text(
                     "$frames frames. Each one takes several seconds on this phone, so start with a short clip.",
