@@ -125,23 +125,75 @@ class VideoProcessor(private val ctx: Context) {
             engine.resetTracking()
             engine.tracking = true
             val t0 = System.nanoTime()
-            var lastBmp: Bitmap = firstBmp
-            for (i in 0 until total) {
-                if (isCancelled()) throw Cancelled()
-                val bmp = if (i == 0) firstBmp else {
-                    val tUs = startUs + i * 1_000_000L / fps
-                    mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: lastBmp
+
+            // Decoding and encoding run on their own threads so the CPU is not idle between frames.
+            val decoded = java.util.concurrent.ArrayBlockingQueue<Img>(3)
+            val encoded = java.util.concurrent.ArrayBlockingQueue<Pair<Img, Long>>(3)
+            val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+
+            fun <T : Any> takeFrom(q: java.util.concurrent.BlockingQueue<T>): T {
+                while (true) {
+                    q.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)?.let { return it }
+                    failure.get()?.let { throw it }
+                    if (isCancelled()) throw Cancelled()
                 }
-                lastBmp = bmp
-                val img = Img.fromBitmap(bmp, 1280)
-                val out = engine.swap(img, latent, mode) ?: img // no face found: keep the original frame
-                feed(out, i * 1_000_000L / fps, false)
-                drain(false)
-                val perFrame = (System.nanoTime() - t0) / 1_000_000 / (i + 1)
-                onProgress(i + 1, total, perFrame)
             }
-            feed(firstImg, total * 1_000_000L / fps, true)
-            drain(true)
+
+            fun <T : Any> putInto(q: java.util.concurrent.BlockingQueue<T>, v: T): Boolean {
+                while (!stop.get()) {
+                    if (q.offer(v, 200, java.util.concurrent.TimeUnit.MILLISECONDS)) return true
+                }
+                return false
+            }
+
+            val reader = Thread {
+                try {
+                    var lastBmp: Bitmap = firstBmp
+                    for (i in 0 until total) {
+                        if (stop.get()) break
+                        val bmp = if (i == 0) firstBmp else {
+                            val tUs = startUs + i * 1_000_000L / fps
+                            mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: lastBmp
+                        }
+                        lastBmp = bmp
+                        if (!putInto(decoded, Img.fromBitmap(bmp, 1280))) break
+                    }
+                } catch (t: Throwable) { failure.compareAndSet(null, t) }
+            }
+            val writer = Thread {
+                try {
+                    var n = 0
+                    while (n < total && !stop.get()) {
+                        val item = encoded.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                        feed(item.first, item.second, false)
+                        drain(false)
+                        n++
+                    }
+                    if (!stop.get()) {
+                        feed(firstImg, total * 1_000_000L / fps, true)
+                        drain(true)
+                    }
+                } catch (t: Throwable) { failure.compareAndSet(null, t) }
+            }
+            reader.start()
+            writer.start()
+            try {
+                for (i in 0 until total) {
+                    if (isCancelled()) throw Cancelled()
+                    val img = takeFrom(decoded)
+                    val out = engine.swap(img, latent, mode) ?: img // no face found: keep the original frame
+                    if (!putInto(encoded, out to (i * 1_000_000L / fps))) throw Cancelled()
+                    val perFrame = (System.nanoTime() - t0) / 1_000_000 / (i + 1)
+                    onProgress(i + 1, total, perFrame)
+                }
+                writer.join()
+                failure.get()?.let { throw it }
+            } finally {
+                stop.set(true)
+                reader.join(5000)
+                writer.join(5000)
+            }
 
             if (audioTrack >= 0) {
                 try {
