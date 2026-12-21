@@ -11,8 +11,8 @@ android {
         applicationId = "com.eyokompis.doppel"
         minSdk = 29
         targetSdk = 34
-        versionCode = 16
-        versionName = "0.11.0"
+        versionCode = 17
+        versionName = "0.12.0"
         // OnePlus 8T is arm64 only; keeps the APK small.
         ndk { abiFilters += listOf("arm64-v8a") }
     }
