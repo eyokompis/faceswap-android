@@ -33,6 +33,7 @@ class SwapEngine(private val ctx: Context) {
         stdSession?.close(); stdSession = null
         hdSession?.close(); hdSession = null
         occSession?.close(); occSession = null
+        enhSession?.close(); enhSession = null
         detector.close(); arc.close()
         config = c
         try {
@@ -50,6 +51,47 @@ class SwapEngine(private val ctx: Context) {
     private var hdSession: OrtSession? = null
     private var emap: FloatArray? = null
     private var occSession: OrtSession? = null
+    private var enhSession: OrtSession? = null
+
+    /** Sharpen the generated face with GPEN when its model has been downloaded. */
+    var useEnhancer = true
+
+    /** Runs GPEN on a generated 256 px face (CHW, 0..1) and blends the result back. */
+    private fun enhance(fake256: FloatArray): FloatArray {
+        val sess = enhSession ?: env.createSession(Models.file(ctx, Models.ENH).path, opts()).also { enhSession = it }
+        val blob = FloatArray(fake256.size) { fake256[it] * 2f - 1f }
+        val out = FloatArray(fake256.size)
+        tensor(env, blob, longArrayOf(1, 3, 256, 256)).use { input ->
+            sess.run(mapOf(sess.inputNames.first() to input)).use { res ->
+                val fb = (res[0] as OnnxTensor).floatBuffer
+                require(fb.remaining() == out.size) { "Unexpected enhancer output size ${fb.remaining()}" }
+                fb.get(out)
+            }
+        }
+        for (i in out.indices) {
+            val e = (out[i].coerceIn(-1f, 1f) + 1f) / 2f
+            out[i] = fake256[i] * (1f - ENH_BLEND) + e * ENH_BLEND
+        }
+        return out
+    }
+
+    /** Bilinear 2x upscale of a 128 px CHW face to 256 px. */
+    private fun upscale2x(src: FloatArray): FloatArray {
+        val n = 128
+        val out = FloatArray(3 * 256 * 256)
+        for (c in 0 until 3) for (y in 0 until 256) for (x in 0 until 256) {
+            val fx = ((x + 0.5f) / 2f - 0.5f).coerceIn(0f, (n - 1).toFloat())
+            val fy = ((y + 0.5f) / 2f - 0.5f).coerceIn(0f, (n - 1).toFloat())
+            val x0 = fx.toInt().coerceAtMost(n - 2); val y0 = fy.toInt().coerceAtMost(n - 2)
+            val ax = fx - x0; val ay = fy - y0
+            val b = c * n * n
+            val a = src[b + y0 * n + x0]; val bb = src[b + y0 * n + x0 + 1]
+            val cc = src[b + (y0 + 1) * n + x0]; val d = src[b + (y0 + 1) * n + x0 + 1]
+            val top = a + (bb - a) * ax; val bot = cc + (d - cc) * ax
+            out[c * 256 * 256 + y * 256 + x] = top + (bot - top) * ay
+        }
+        return out
+    }
 
     /** Use the occlusion model when it has been downloaded. */
     var useOcclusion = true
@@ -371,11 +413,22 @@ class SwapEngine(private val ctx: Context) {
         }
         if (mode == SwapMode.HD) for (i in fake.indices) fake[i] = fake[i] * 0.5f + 0.5f // -1..1 -> 0..1
         val t2 = System.nanoTime()
+        var outFake = fake
+        var outSize = size
+        var outM = m
+        if (useEnhancer && Models.present(ctx, Models.ENH)) {
+            try {
+                val f256 = if (size == 256) fake else upscale2x(fake)
+                outFake = enhance(f256)
+                outSize = 256
+                if (size != 256) outM = Align.frameToCrop(face.kps, 256)
+            } catch (e: Throwable) { log("enhancer: ${e.message}") }
+        }
         val occ = if (useOcclusion && Models.present(ctx, Models.OCC)) {
             try { occlusionMask(frame, face) } catch (e: Throwable) { log("occluder: ${e.message}"); null }
         } else null
         val tOcc = System.nanoTime()
-        val out = paste(frame, fake, m, size, occ)
+        val out = paste(frame, outFake, outM, outSize, occ)
         val t3 = System.nanoTime()
         log("swap ${(t2 - t1) / 1_000_000} ms, occluder ${(tOcc - t2) / 1_000_000} ms, blend ${(t3 - t2) / 1_000_000} ms")
         return out
@@ -494,6 +547,7 @@ class SwapEngine(private val ctx: Context) {
         /** How many frames in a row a lost face is carried over from the previous position. */
         const val HOLD_FRAMES = 5
         const val MIN_SIM = 0.3f
+        const val ENH_BLEND = 0.8f
         const val VERIFY_SIM = 0.2f
         /** Weight of the new landmarks when smoothing (1 = no smoothing). */
         const val SMOOTH = 0.6f

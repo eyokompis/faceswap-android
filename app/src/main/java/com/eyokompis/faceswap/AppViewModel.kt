@@ -28,6 +28,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var hdReady by mutableStateOf(Models.present(app, Models.HYPER)); private set
     var occReady by mutableStateOf(Models.present(app, Models.OCC)); private set
     var useOcclusion by mutableStateOf(true)
+    var enhReady by mutableStateOf(Models.present(app, Models.ENH)); private set
+    var useEnhancer by mutableStateOf(true)
+
+    // Preview frame scrubber and before/after
+    var previewSec by mutableStateOf(0f)
+    var resultOriginal by mutableStateOf<Bitmap?>(null); private set
     var mode by mutableStateOf(if (Models.present(app, Models.HYPER)) SwapMode.HD else SwapMode.STANDARD)
         private set
 
@@ -109,6 +115,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             videoUri = uri
             videoDurationSec = secs.toFloat()
             startSec = 0f
+            previewSec = 0f
             lengthSec = minOf(5f, secs.toFloat()).coerceAtLeast(1f)
             videoResult = null
             error = null
@@ -226,6 +233,38 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun downloadEnh() {
+        if (downloading || enhReady) return
+        runDownload(listOf(Models.ENH), "Downloading face enhancer") {
+            enhReady = Models.present(app, Models.ENH)
+        }
+    }
+
+    /** Loads the video frame at [previewSec] for the preview. */
+    fun loadPreviewFrame() {
+        val uri = videoUri ?: return
+        val t = previewSec
+        if (working) return
+        viewModelScope.launch {
+            try {
+                val bmp = withContext(Dispatchers.IO) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(app, uri)
+                        mmr.getFrameAtTime((t * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+                    } finally { mmr.release() }
+                } ?: return@launch
+                frameImg = Img.fromBitmap(bmp)
+                frameBitmap = bmp
+                error = null
+            } catch (e: Throwable) {
+                error = "Could not read that frame."
+            }
+        }
+    }
+
+    fun useAsStart() { startSec = previewSec.coerceAtMost((videoDurationSec - 1f).coerceAtLeast(0f)) }
+
     private fun runDownload(files: List<ModelFile>, label: String = "Downloading HD model", onDone: () -> Unit) {
         error = null
         viewModelScope.launch {
@@ -264,6 +303,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 val outcome = withContext(Dispatchers.Default) {
                     val e = engine ?: SwapEngine(app).also { engine = it }
                     e.useOcclusion = useOcclusion
+                    e.useEnhancer = useEnhancer
                     val latent = e.sourceLatent(src, chosen)
                     var timing = ""
                     val out = e.swap(frame, latent, chosen) { timing = it }
@@ -271,9 +311,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 val (img, timing) = outcome
                 if (img == null) {
-                    error = if (engine?.hasTarget == true) "The chosen person is not in the first frame. Use a clip start where they are visible, or turn off the choice by picking the largest face." else "No face found in the video frame."
+                    error = if (engine?.hasTarget == true) "The chosen person is not in this frame. Move the preview to a frame where they are visible." else "No face found in the video frame."
                 } else {
                     val bmp = img.toBitmap()
+                    resultOriginal = frame.toBitmap()
                     resultBitmap = bmp
                     resultInfo = (if (chosen == SwapMode.HD) "HD · " else "Standard · ") + timing
                     log(resultInfo)
@@ -312,6 +353,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Default) {
                     val e = engine ?: SwapEngine(app).also { engine = it }
                     e.useOcclusion = useOcclusion
+                    e.useEnhancer = useEnhancer
                     val candidates = listOf(
                         ExecConfig("CPU", 4), ExecConfig("CPU", 3), ExecConfig("CPU", 5),
                         ExecConfig("XNNPACK", 4), ExecConfig("XNNPACK", 3), ExecConfig("NNAPI", 4),
@@ -389,6 +431,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Default) {
                     val e = engine ?: SwapEngine(app).also { engine = it }
                     e.useOcclusion = useOcclusion
+                    e.useEnhancer = useEnhancer
                     val latent = e.sourceLatent(src, chosen)
                     VideoProcessor(app).process(
                         uri, start, length, rate, e, latent, chosen, outFile,

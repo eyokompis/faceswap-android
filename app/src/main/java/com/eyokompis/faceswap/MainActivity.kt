@@ -61,6 +61,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -127,6 +129,8 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
             PickTile("Video", "The clip to edit", vm.frameBitmap, onPickVideo, Modifier.weight(1f))
         }
 
+        if (vm.videoDurationSec > 1f && vm.frameBitmap != null) PreviewScrubber(vm)
+
         if (vm.faceChoices.size > 1 || vm.scanning) FaceChooser(vm)
 
         Button(
@@ -153,11 +157,35 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
             Text(it, color = Palette.Error, fontSize = 14.sp)
         }
 
-        vm.resultBitmap?.let { ResultCard(it, vm.resultInfo) }
+        vm.resultBitmap?.let { ResultCard(it, vm.resultOriginal, vm.resultInfo) }
 
         if (vm.frameBitmap != null && vm.modelsReady) VideoCard(vm)
 
         Details(vm.details)
+    }
+}
+
+@Composable
+private fun PreviewScrubber(vm: AppViewModel) {
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Preview frame: ${"%.1f".format(vm.previewSec)} s", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+            Slider(
+                value = vm.previewSec.coerceIn(0f, vm.videoDurationSec),
+                onValueChange = { vm.previewSec = it },
+                onValueChangeFinished = vm::loadPreviewFrame,
+                valueRange = 0f..vm.videoDurationSec,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    onClick = vm::useAsStart,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Palette.Outline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+                ) { Text("Use as start") }
+                Text("Test the swap on any moment before processing.", fontSize = 12.sp, color = Palette.TextLo, modifier = Modifier.weight(1f))
+            }
+        }
     }
 }
 
@@ -230,7 +258,11 @@ private fun GuideDialog(onClose: () -> Unit) {
                 H("Quality")
                 P("Standard 128 px: faster, a bit softer.\nHD 256 px: sharper but slower. Needs an extra 400 MB download, and its licence is research-only.")
                 P("Occlusion model: keeps things in front of the face (hand, food, microphone) on top of the new face. About 70 MB.")
+                P("Face enhancer: sharpens the new face with a small extra model (about 80 MB, non-commercial licence). Adds some time per frame.")
                 P("Speed test: tries different ways of running the models and saves the fastest. Needs a face photo and a video loaded. Takes a few minutes.")
+
+                H("Preview")
+                P("Preview frame: drag the slider to any moment in the video and press Swap preview to test the result there. Press and hold the result to compare with the original. Use as start sets where processing begins.")
 
                 H("Who to swap")
                 P("If the video has several people, tap the one to swap. All people from the whole clip are listed. The app follows that person and leaves the others alone.")
@@ -369,6 +401,23 @@ private fun QualityCard(vm: AppViewModel) {
                 "Needs a face photo and a video loaded. Takes a few minutes; the fastest setting is saved.",
                 fontSize = 11.sp, color = Palette.TextLo,
             )
+            if (!vm.enhReady) {
+                Text(
+                    "Face enhancer: restores fine detail so the new face looks sharper. About 80 MB, adds some time per frame. Licence: non-commercial.",
+                    fontSize = 12.sp, color = Palette.TextLo,
+                )
+                OutlinedButton(
+                    onClick = vm::downloadEnh,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Palette.Teal),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
+                ) { Text("Download face enhancer") }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.Switch(checked = vm.useEnhancer, onCheckedChange = { vm.useEnhancer = it })
+                    Text("Sharpen the new face", fontSize = 13.sp, color = Palette.TextHi)
+                }
+            }
             if (!vm.occReady) {
                 Text(
                     "Things in front of the face (a hand, food, a mic) can end up behind the new face. A small extra model, about 70 MB, fixes that. Licence: GPL-3.0.",
@@ -535,15 +584,35 @@ private fun VideoCard(vm: AppViewModel) {
 }
 
 @Composable
-private fun ResultCard(bitmap: Bitmap, info: String) {
+private fun ResultCard(bitmap: Bitmap, original: Bitmap?, info: String) {
+    var showOriginal by remember { mutableStateOf(false) }
     Card {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = "Result",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
-            )
+            Box {
+                Image(
+                    bitmap = (if (showOriginal && original != null) original else bitmap).asImageBitmap(),
+                    contentDescription = "Result",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .pointerInput(original) {
+                            detectTapGestures(onPress = {
+                                showOriginal = true
+                                tryAwaitRelease()
+                                showOriginal = false
+                            })
+                        },
+                )
+                Text(
+                    if (showOriginal) "Original" else "Swapped",
+                    fontSize = 11.sp,
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                        .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+            if (original != null) Text("Press and hold the picture to see the original.", fontSize = 12.sp, color = Palette.TextLo)
             Text("Saved to Pictures/Doppel", fontSize = 13.sp, color = Palette.TextHi)
             if (info.isNotBlank()) Text(info, fontSize = 12.sp, color = Palette.TextLo)
         }

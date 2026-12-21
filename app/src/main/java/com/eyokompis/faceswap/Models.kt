@@ -37,6 +37,13 @@ object Models {
         70,
     )
 
+    /** Optional face enhancer (GPEN-BFR 256, non-commercial licence): restores detail in the new face. */
+    val ENH = ModelFile(
+        "gpen_bfr_256.onnx",
+        "https://huggingface.co/facefusion/models-3.0.0/resolve/main/gpen_bfr_256.onnx",
+        80,
+    )
+
     val BASE = listOf(DET, ARC, SWAP)
 
     fun dir(ctx: Context): File = File(ctx.filesDir, "models").apply { mkdirs() }
