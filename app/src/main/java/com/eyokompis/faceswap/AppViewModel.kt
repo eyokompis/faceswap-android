@@ -57,7 +57,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var faceChoices by mutableStateOf<List<Bitmap>>(emptyList()); private set
     var selectedFace by mutableStateOf(0); private set
     var scanning by mutableStateOf(false); private set
-    private var sceneFaces: List<Face> = emptyList()
+    var scanStatus by mutableStateOf(""); private set
+    private class Person(val thumb: Bitmap, val gallery: MutableList<FloatArray>, var count: Int, var bestArea: Float)
+    private var people: List<Person> = emptyList()
 
     // Speed test
     var benchRunning by mutableStateOf(false); private set
@@ -111,8 +113,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             videoResult = null
             error = null
             log("Video ${frame.width}x${frame.height}, ${secs}s")
-            faceChoices = emptyList(); sceneFaces = emptyList(); selectedFace = 0
-            engine?.targetEmb = null
+            faceChoices = emptyList(); people = emptyList(); selectedFace = 0
+            engine?.setTarget(null)
             scanFaces()
         } catch (e: Exception) {
             error = "Could not read that video."
@@ -122,49 +124,86 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Finds the faces in the video's first frame so the person to swap can be chosen. */
+    /**
+     * Samples frames across the whole video, finds the faces in them and groups them by identity,
+     * so any person who appears at any point in the clip can be chosen.
+     */
     fun scanFaces() {
-        val img = frameImg ?: return
-        val bmp = frameBitmap ?: return
+        val uri = videoUri ?: return
         if (!modelsReady || scanning) return
         scanning = true
+        scanStatus = "Looking for people in the video…"
         viewModelScope.launch {
             try {
-                val crops = withContext(Dispatchers.Default) {
+                val found = withContext(Dispatchers.Default) {
                     val e = engine ?: SwapEngine(app).also { engine = it }
-                    val faces = e.detectFaces(img)
-                    sceneFaces = faces
-                    e.setTarget(img, faces.firstOrNull())
-                    faces.map { f ->
-                        val bw = f.box[2] - f.box[0]; val bh = f.box[3] - f.box[1]
-                        val x0 = (f.box[0] - bw * 0.4f).toInt().coerceIn(0, bmp.width - 2)
-                        val y0 = (f.box[1] - bh * 0.4f).toInt().coerceIn(0, bmp.height - 2)
-                        val x1 = (f.box[2] + bw * 0.4f).toInt().coerceIn(x0 + 1, bmp.width)
-                        val y1 = (f.box[3] + bh * 0.4f).toInt().coerceIn(y0 + 1, bmp.height)
-                        Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0)
-                    }
+                    val mmr = MediaMetadataRetriever()
+                    val list = mutableListOf<Person>()
+                    try {
+                        mmr.setDataSource(app, uri)
+                        val durUs = ((mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000)
+                        val n = (durUs / 1_000_000).toInt().coerceIn(4, 16)
+                        for (k in 0 until n) {
+                            scanStatus = "Looking for people… ${k + 1} of $n"
+                            val bmp = mmr.getFrameAtTime(durUs * k / n, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
+                            val img = Img.fromBitmap(bmp, 1280)
+                            val full = img.toBitmap()
+                            for (f in e.detectFaces(img)) {
+                                val emb = e.embedFace(img, f)
+                                val hit = list.firstOrNull { p -> p.gallery.maxOf { g -> dotp(g, emb) } > 0.45f }
+                                val area = f.area
+                                if (hit == null) {
+                                    list.add(Person(cropFace(full, f), mutableListOf(emb), 1, area))
+                                } else {
+                                    hit.count++
+                                    if (hit.gallery.size < 8 && hit.gallery.maxOf { g -> dotp(g, emb) } < 0.8f) hit.gallery.add(emb)
+                                    if (area > hit.bestArea) {
+                                        hit.bestArea = area
+                                        list[list.indexOf(hit)] = Person(cropFace(full, f), hit.gallery, hit.count, area)
+                                    }
+                                }
+                            }
+                            if (full !== bmp) full.recycle()
+                        }
+                    } finally { mmr.release() }
+                    // Keep people seen more than once, unless that leaves nobody.
+                    val sorted = list.sortedByDescending { it.count }
+                    val keep = sorted.filter { it.count >= 2 }.ifEmpty { sorted }
+                    keep.take(6)
                 }
-                faceChoices = crops
+                people = found
+                faceChoices = found.map { it.thumb }
                 selectedFace = 0
-                log("Faces in first frame: ${crops.size}")
+                engine?.setTarget(found.firstOrNull()?.gallery)
+                log("People found in the video: ${found.size}")
             } catch (t: Throwable) {
                 log("Face scan: ${t.message}")
             } finally {
                 scanning = false
+                scanStatus = ""
             }
         }
     }
 
+    private fun dotp(a: FloatArray, b: FloatArray): Float {
+        var d = 0f
+        for (i in a.indices) d += a[i] * b[i]
+        return d
+    }
+
+    private fun cropFace(bmp: Bitmap, f: Face): Bitmap {
+        val bw = f.box[2] - f.box[0]; val bh = f.box[3] - f.box[1]
+        val x0 = (f.box[0] - bw * 0.4f).toInt().coerceIn(0, bmp.width - 2)
+        val y0 = (f.box[1] - bh * 0.4f).toInt().coerceIn(0, bmp.height - 2)
+        val x1 = (f.box[2] + bw * 0.4f).toInt().coerceIn(x0 + 1, bmp.width)
+        val y1 = (f.box[3] + bh * 0.4f).toInt().coerceIn(y0 + 1, bmp.height)
+        return Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0)
+    }
+
     fun selectFace(i: Int) {
-        val img = frameImg ?: return
-        val f = sceneFaces.getOrNull(i) ?: return
+        val p = people.getOrNull(i) ?: return
         selectedFace = i
-        scanning = true
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.Default) { engine?.setTarget(img, f) }
-            } finally { scanning = false }
-        }
+        engine?.setTarget(p.gallery)
     }
 
     fun downloadModels() {
@@ -232,7 +271,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 val (img, timing) = outcome
                 if (img == null) {
-                    error = "No face found in the video frame."
+                    error = if (engine?.hasTarget == true) "The chosen person is not in the first frame. Use a clip start where they are visible, or turn off the choice by picking the largest face." else "No face found in the video frame."
                 } else {
                     val bmp = img.toBitmap()
                     resultBitmap = bmp

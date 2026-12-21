@@ -194,44 +194,70 @@ class SwapEngine(private val ctx: Context) {
 
     // --- Choosing which face to swap ---
 
-    /** Identity of the person to swap in the video; null = swap the largest face. */
-    var targetEmb: FloatArray? = null
+    /** Embeddings of the person to swap (several poses); null = swap the largest face. */
+    private var gallery: MutableList<FloatArray>? = null
+    private var sinceVerify = 0
 
-    /** All faces in [frame] (upright), largest first. */
-    fun detectFaces(frame: Img): List<Face> = detectRobust(frame).sortedByDescending { it.area }.take(6)
-
-    fun setTarget(frame: Img, face: Face?) {
-        targetEmb = face?.let { embed(frame, it) }
+    fun setTarget(g: List<FloatArray>?) {
+        gallery = g?.toMutableList()
+        sinceVerify = 0
     }
 
-    private fun sim(a: FloatArray, b: FloatArray): Float {
+    val hasTarget get() = gallery != null
+
+    /** All faces in [frame] (upright), largest first. */
+    fun detectFaces(frame: Img): List<Face> = detectRobust(frame).sortedByDescending { it.area }.take(8)
+
+    fun embedFace(img: Img, face: Face): FloatArray = embed(img, face)
+
+    private fun dot(a: FloatArray, b: FloatArray): Float {
         var d = 0f
         for (i in a.indices) d += a[i] * b[i]
         return d
     }
 
+    private fun simToTarget(e: FloatArray): Float = gallery!!.maxOf { dot(it, e) }
+
     private fun center(k: FloatArray) = (k[0] + k[2] + k[4] + k[6] + k[8]) / 5f to (k[1] + k[3] + k[5] + k[7] + k[9]) / 5f
 
-    /** Picks the face to swap among [faces]: the chosen person if one was selected, else the largest. */
+    /**
+     * Picks the face to swap among [faces]: the chosen person if one was selected, else the largest.
+     * With two or more faces the identity of every face is checked, so the swap cannot jump to
+     * someone else when people cross or stand close together.
+     */
     private fun choose(img: Img, faces: List<Face>): Face? {
         if (faces.isEmpty()) return null
-        val target = targetEmb ?: return largest(faces)
+        val g = gallery ?: return largest(faces)
         val prev = prevKps
-        if (tracking && prev != null) {
+        val near: List<Face> = if (tracking && prev != null) {
             val eye = kotlin.math.hypot(prev[2] - prev[0], prev[3] - prev[1])
             val (px, py) = center(prev)
-            val near = faces.filter {
+            faces.filter {
                 val (cx, cy) = center(it.kps)
                 kotlin.math.hypot(cx - px, cy - py) < eye * 1.5f
             }
-            if (near.size == 1) return near[0] // same person as in the previous frame
+        } else emptyList()
+
+        if (faces.size == 1 && near.size == 1) {
+            // Only one face and it is where the person was: check identity every few frames.
+            if (++sinceVerify < 5) return faces[0]
+            sinceVerify = 0
+            return if (simToTarget(embed(img, faces[0])) >= VERIFY_SIM) faces[0] else null
         }
+
         var best: Face? = null
-        var bestSim = MIN_SIM
+        var bestScore = -1f
+        var bestEmb: FloatArray? = null
+        var bestSim = 0f
         for (f in faces) {
-            val s = sim(target, embed(img, f))
-            if (s > bestSim) { bestSim = s; best = f }
+            val e = embed(img, f)
+            val s = simToTarget(e)
+            val score = s + if (f in near) 0.08f else 0f
+            if (s >= MIN_SIM && score > bestScore) { bestScore = score; best = f; bestEmb = e; bestSim = s }
         }
+        // Learn new poses of the person while they are clearly recognised.
+        val e = bestEmb
+        if (e != null && bestSim > 0.5f && g.size < 10 && g.maxOf { dot(it, e) } < 0.85f) g.add(e)
         return best
     }
 
@@ -467,7 +493,8 @@ class SwapEngine(private val ctx: Context) {
         const val COLOUR_MATCH = 0.7f
         /** How many frames in a row a lost face is carried over from the previous position. */
         const val HOLD_FRAMES = 5
-        const val MIN_SIM = 0.25f
+        const val MIN_SIM = 0.3f
+        const val VERIFY_SIM = 0.2f
         /** Weight of the new landmarks when smoothing (1 = no smoothing). */
         const val SMOOTH = 0.6f
     }

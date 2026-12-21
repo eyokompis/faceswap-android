@@ -125,7 +125,7 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
             PickTile("Video", "The clip to edit", vm.frameBitmap, onPickVideo, Modifier.weight(1f))
         }
 
-        if (vm.faceChoices.size > 1) FaceChooser(vm)
+        if (vm.faceChoices.size > 1 || vm.scanning) FaceChooser(vm)
 
         Button(
             onClick = vm::swap,
@@ -164,6 +164,7 @@ private fun FaceChooser(vm: AppViewModel) {
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Who to swap in the video", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+            if (vm.scanning) Text(vm.scanStatus.ifEmpty { "Please wait…" }, fontSize = 12.sp, color = Palette.TextLo)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                 vm.faceChoices.forEachIndexed { i, bmp ->
                     val sel = vm.selectedFace == i
@@ -179,7 +180,7 @@ private fun FaceChooser(vm: AppViewModel) {
                     )
                 }
             }
-            Text("Tap the person. The app follows them through the clip and leaves everyone else alone.", fontSize = 12.sp, color = Palette.TextLo)
+            Text("People from the whole clip, not just the first second. Tap one. The app follows them and leaves everyone else alone.", fontSize = 12.sp, color = Palette.TextLo)
         }
     }
 }
