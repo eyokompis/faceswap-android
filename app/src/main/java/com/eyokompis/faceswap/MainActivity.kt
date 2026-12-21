@@ -157,7 +157,7 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
             Text(it, color = Palette.Error, fontSize = 14.sp)
         }
 
-        vm.resultBitmap?.let { ResultCard(it, vm.resultOriginal, vm.resultInfo) }
+        vm.resultBitmap?.let { ResultCard(it, vm.resultOriginal, vm.resultInfo, vm.resultUri) }
 
         if (vm.frameBitmap != null && vm.modelsReady) VideoCard(vm)
 
@@ -270,8 +270,14 @@ private fun GuideDialog(onClose: () -> Unit) {
                 H("Process video")
                 P("Start and Length: which part of the clip to process.\nFrame rate: more fps looks smoother but takes longer. Each frame takes several seconds, so try a short clip first.\nKeep screen on: off = it keeps working in the background and shows progress in a notification. On = may be faster, but keep Doppel open.\nCancel stops it at any time.")
 
+                H("Presets")
+                P("Fast, Balanced and Best set quality, frame rate and the extras in one tap. You can still change each setting afterwards.")
+
+                H("Share")
+                P("Share on a finished picture or video sends it to any app. Files are also in your gallery.")
+
                 H("Where files go")
-                P("Photos: Pictures/Doppel\nVideos: Movies/Doppel\nThe original audio is copied into the new video when it is AAC.")
+                P("Photos: Pictures/Doppel\nVideos: Movies/Doppel\nThe original audio is kept. If it is not AAC it is converted automatically.")
 
                 H("If something goes wrong")
                 P("Open Details at the bottom. It shows what the app did and where it failed. No face found: use a sharper, closer photo or a different clip start.")
@@ -363,6 +369,19 @@ private fun QualityCard(vm: AppViewModel) {
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Quality", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (p in AppViewModel.Preset.values()) {
+                    FilterChip(
+                        selected = vm.isPreset(p),
+                        onClick = { vm.applyPreset(p) },
+                        enabled = !vm.working,
+                        label = { Text(p.label) },
+                    )
+                }
+            }
+            AppViewModel.Preset.values().firstOrNull { vm.isPreset(it) }?.let {
+                Text(it.hint, fontSize = 12.sp, color = Palette.TextLo)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = vm.mode == SwapMode.STANDARD,
@@ -578,13 +597,30 @@ private fun VideoCard(vm: AppViewModel) {
                     border = BorderStroke(1.dp, Palette.Teal),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
                 ) { Text("Play") }
+                ShareButton(context, uri, "video/mp4")
             }
         }
     }
 }
 
 @Composable
-private fun ResultCard(bitmap: Bitmap, original: Bitmap?, info: String) {
+private fun ShareButton(context: android.content.Context, uri: android.net.Uri, mime: String) {
+    OutlinedButton(
+        onClick = {
+            val send = Intent(Intent.ACTION_SEND).setType(mime)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(Intent.createChooser(send, "Share").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        },
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, Palette.Teal),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
+    ) { Text("Share") }
+}
+
+@Composable
+private fun ResultCard(bitmap: Bitmap, original: Bitmap?, info: String, uri: android.net.Uri?) {
+    val context = LocalContext.current
     var showOriginal by remember { mutableStateOf(false) }
     Card {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -614,6 +650,7 @@ private fun ResultCard(bitmap: Bitmap, original: Bitmap?, info: String) {
             }
             if (original != null) Text("Press and hold the picture to see the original.", fontSize = 12.sp, color = Palette.TextLo)
             Text("Saved to Pictures/Doppel", fontSize = 13.sp, color = Palette.TextHi)
+            if (uri != null) ShareButton(context, uri, "image/png")
             if (info.isNotBlank()) Text(info, fontSize = 12.sp, color = Palette.TextLo)
         }
     }

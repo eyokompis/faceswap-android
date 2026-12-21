@@ -34,6 +34,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     // Preview frame scrubber and before/after
     var previewSec by mutableStateOf(0f)
     var resultOriginal by mutableStateOf<Bitmap?>(null); private set
+    var resultUri by mutableStateOf<Uri?>(null); private set
     var mode by mutableStateOf(if (Models.present(app, Models.HYPER)) SwapMode.HD else SwapMode.STANDARD)
         private set
 
@@ -318,7 +319,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     resultBitmap = bmp
                     resultInfo = (if (chosen == SwapMode.HD) "HD · " else "Standard · ") + timing
                     log(resultInfo)
-                    withContext(Dispatchers.IO) { saveToGallery(bmp, chosen) }
+                    resultUri = withContext(Dispatchers.IO) { saveToGallery(bmp, chosen) }
                 }
             } catch (e: Throwable) {
                 error = "Swap failed: ${e.message ?: e::class.java.simpleName}"
@@ -329,15 +330,34 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun saveToGallery(bmp: Bitmap, m: SwapMode) {
+    private fun saveToGallery(bmp: Bitmap, m: SwapMode): Uri? {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "doppel_${m.name.lowercase()}_${System.currentTimeMillis()}.png")
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Doppel")
         }
-        val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+        val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
         app.contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return uri
     }
+
+    // Presets: quality / speed combinations in one tap.
+    enum class Preset(val label: String, val hd: Boolean, val fps: Int, val occ: Boolean, val enh: Boolean, val hint: String) {
+        FAST("Fast", false, 10, false, false, "Standard quality, 10 fps. Quickest, good for tests."),
+        BALANCED("Balanced", true, 15, true, false, "HD if installed, occlusion on, 15 fps."),
+        BEST("Best", true, 24, true, true, "HD, occlusion, face enhancer, 24 fps. Slowest."),
+    }
+
+    fun applyPreset(p: Preset) {
+        mode = if (p.hd && hdReady) SwapMode.HD else SwapMode.STANDARD
+        fps = p.fps
+        useOcclusion = p.occ
+        useEnhancer = p.enh
+    }
+
+    fun isPreset(p: Preset): Boolean =
+        mode == (if (p.hd && hdReady) SwapMode.HD else SwapMode.STANDARD) &&
+            fps == p.fps && useOcclusion == p.occ && useEnhancer == p.enh
 
     fun benchmark() {
         val src = sourceImg ?: return

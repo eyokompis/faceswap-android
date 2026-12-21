@@ -43,6 +43,7 @@ class VideoProcessor(private val ctx: Context) {
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
+        var tmpAudio: File? = null
         try {
             mmr.setDataSource(ctx, uri)
             val durationSec = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000f
@@ -56,7 +57,22 @@ class VideoProcessor(private val ctx: Context) {
             val w = firstImg.w and 1.inv()
             val h = firstImg.h and 1.inv()
 
-            val audioFormat = aacTrackFormat(uri)
+            var audioUri = uri
+            var audioStartUs = startUs
+            var audioEndUs = (endSec * 1_000_000).toLong()
+            var audioFormat = aacTrackFormat(uri)
+            if (audioFormat == null) {
+                // Not AAC (Opus, MP3, AC3...): convert the chosen part to AAC first.
+                val tmp = File(ctx.cacheDir, "doppel_audio.m4a")
+                tmp.delete()
+                if (transcodeAudio(uri, startUs, audioEndUs, tmp)) {
+                    audioUri = Uri.fromFile(tmp)
+                    audioStartUs = 0L
+                    audioEndUs = Long.MAX_VALUE
+                    audioFormat = aacTrackFormat(audioUri)
+                    tmpAudio = tmp
+                }
+            }
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
@@ -197,13 +213,14 @@ class VideoProcessor(private val ctx: Context) {
 
             if (audioTrack >= 0) {
                 try {
-                    copyAudio(uri, mux, audioTrack, startUs, (endSec * 1_000_000).toLong())
+                    copyAudio(audioUri, mux, audioTrack, audioStartUs, audioEndUs)
                 } catch (e: Exception) {
                     // Video is still valid without sound.
                 }
             }
         } finally {
             engine.tracking = false
+            tmpAudio?.delete()
             try { encoder?.stop() } catch (_: Exception) {}
             try { encoder?.release() } catch (_: Exception) {}
             try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
@@ -292,6 +309,176 @@ class VideoProcessor(private val ctx: Context) {
                 ex.advance()
             }
         } finally {
+            ex.release()
+        }
+    }
+
+    /**
+     * Decodes the first audio track between [startUs] and [endUs] and re-encodes it as AAC into [out]
+     * (an .m4a file starting at time 0). Returns false if the audio could not be converted.
+     */
+    private fun transcodeAudio(uri: Uri, startUs: Long, endUs: Long, out: File): Boolean {
+        val ex = MediaExtractor()
+        var dec: MediaCodec? = null
+        var enc: MediaCodec? = null
+        var mux: MediaMuxer? = null
+        var muxStarted = false
+        try {
+            ex.setDataSource(ctx, uri, null)
+            var track = -1
+            for (i in 0 until ex.trackCount) {
+                if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { track = i; break }
+            }
+            if (track < 0) return false
+            ex.selectTrack(track)
+            val inFmt = ex.getTrackFormat(track)
+            ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val d = MediaCodec.createDecoderByType(inFmt.getString(MediaFormat.KEY_MIME)!!)
+            dec = d
+            d.configure(inFmt, null, null, 0)
+            d.start()
+
+            var rate = 0
+            var chIn = 0
+            var chOut = 0
+            var muxTrack = -1
+            var inputDone = false
+            var decDone = false
+            var encEosSent = false
+            var encDone = false
+            var pending: ByteArray? = null
+            var pendingOff = 0
+            var framesOut = 0L
+            val dInfo = MediaCodec.BufferInfo()
+            val eInfo = MediaCodec.BufferInfo()
+            val deadline = System.currentTimeMillis() + 10 * 60 * 1000
+
+            while (!encDone) {
+                if (System.currentTimeMillis() > deadline) return false
+                var progressed = false
+
+                if (!inputDone) {
+                    val idx = d.dequeueInputBuffer(0)
+                    if (idx >= 0) {
+                        val buf = d.getInputBuffer(idx)!!
+                        val n = ex.readSampleData(buf, 0)
+                        val t = ex.sampleTime
+                        if (n < 0 || t > endUs) {
+                            d.queueInputBuffer(idx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            d.queueInputBuffer(idx, 0, n, t, 0)
+                            ex.advance()
+                        }
+                        progressed = true
+                    }
+                }
+
+                if (pending == null && !decDone) {
+                    val oi = d.dequeueOutputBuffer(dInfo, 0)
+                    if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val f = d.outputFormat
+                        rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        chIn = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        chOut = min(chIn, 2)
+                        if (enc == null) {
+                            val ef = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, chOut).apply {
+                                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                                setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+                            }
+                            val e = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+                            enc = e
+                            e.configure(ef, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                            e.start()
+                        }
+                        progressed = true
+                    } else if (oi >= 0) {
+                        if (dInfo.size > 0 && chIn > 0) {
+                            val ob = d.getOutputBuffer(oi)!!
+                            ob.position(dInfo.offset)
+                            ob.limit(dInfo.offset + dInfo.size)
+                            val raw = ByteArray(dInfo.size)
+                            ob.get(raw)
+                            pending = if (chIn <= 2) raw else {
+                                // Keep the front left/right channels only.
+                                val frames = raw.size / (2 * chIn)
+                                val o = ByteArray(frames * 4)
+                                for (i in 0 until frames) {
+                                    val s = i * chIn * 2
+                                    o[i * 4] = raw[s]; o[i * 4 + 1] = raw[s + 1]
+                                    o[i * 4 + 2] = raw[s + 2]; o[i * 4 + 3] = raw[s + 3]
+                                }
+                                o
+                            }
+                            pendingOff = 0
+                        }
+                        if (dInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) decDone = true
+                        d.releaseOutputBuffer(oi, false)
+                        progressed = true
+                    }
+                }
+
+                val e = enc
+                if (e != null) {
+                    val p = pending
+                    if (p != null) {
+                        val idx = e.dequeueInputBuffer(0)
+                        if (idx >= 0) {
+                            val buf = e.getInputBuffer(idx)!!
+                            buf.clear()
+                            val n = min(buf.remaining(), p.size - pendingOff)
+                            buf.put(p, pendingOff, n)
+                            e.queueInputBuffer(idx, 0, n, framesOut * 1_000_000L / rate, 0)
+                            framesOut += n / (2 * chOut)
+                            pendingOff += n
+                            if (pendingOff >= p.size) { pending = null; pendingOff = 0 }
+                            progressed = true
+                        }
+                    } else if (decDone && !encEosSent) {
+                        val idx = e.dequeueInputBuffer(0)
+                        if (idx >= 0) {
+                            e.queueInputBuffer(idx, 0, 0, framesOut * 1_000_000L / rate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            encEosSent = true
+                            progressed = true
+                        }
+                    }
+
+                    val oi = e.dequeueOutputBuffer(eInfo, 0)
+                    if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val m = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                        mux = m
+                        muxTrack = m.addTrack(e.outputFormat)
+                        m.start()
+                        muxStarted = true
+                        progressed = true
+                    } else if (oi >= 0) {
+                        val ob = e.getOutputBuffer(oi)!!
+                        if (eInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) eInfo.size = 0
+                        if (eInfo.size > 0 && muxStarted) {
+                            ob.position(eInfo.offset)
+                            ob.limit(eInfo.offset + eInfo.size)
+                            mux!!.writeSampleData(muxTrack, ob, eInfo)
+                        }
+                        e.releaseOutputBuffer(oi, false)
+                        if (eInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) encDone = true
+                        progressed = true
+                    }
+                } else if (decDone) {
+                    return false // decoder produced no audio
+                }
+
+                if (!progressed) Thread.sleep(3)
+            }
+            return muxStarted
+        } catch (t: Throwable) {
+            return false
+        } finally {
+            try { dec?.stop() } catch (_: Throwable) {}
+            try { dec?.release() } catch (_: Throwable) {}
+            try { enc?.stop() } catch (_: Throwable) {}
+            try { enc?.release() } catch (_: Throwable) {}
+            try { if (muxStarted) mux?.stop() } catch (_: Throwable) {}
+            try { mux?.release() } catch (_: Throwable) {}
             ex.release()
         }
     }
