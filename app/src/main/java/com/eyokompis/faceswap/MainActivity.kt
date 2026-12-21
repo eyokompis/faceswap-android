@@ -116,7 +116,9 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Header()
+        var showGuide by remember { mutableStateOf(false) }
+        Header { showGuide = true }
+        if (showGuide) GuideDialog { showGuide = false }
         ModelsCard(vm)
         if (vm.modelsReady && !vm.downloading) QualityCard(vm)
 
@@ -186,18 +188,67 @@ private fun FaceChooser(vm: AppViewModel) {
 }
 
 @Composable
-private fun Header() {
+private fun Header(onGuide: () -> Unit) {
     Row(
-        modifier = Modifier.padding(top = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Logo(Modifier.size(40.dp))
-        Column {
+        Column(Modifier.weight(1f)) {
             Text("Doppel", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Palette.TextHi, letterSpacing = 0.5.sp)
             Text("On-device face swap", fontSize = 13.sp, color = Palette.TextLo)
         }
+        OutlinedButton(
+            onClick = onGuide,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, Palette.Outline),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+        ) { Text("Guide") }
     }
+}
+
+@Composable
+private fun GuideDialog(onClose: () -> Unit) {
+    @Composable
+    fun H(t: String) = Text(t, fontWeight = FontWeight.SemiBold, color = Palette.Teal, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+    @Composable
+    fun P(t: String) = Text(t, color = Palette.TextHi, fontSize = 13.sp, lineHeight = 18.sp)
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = Palette.Surface,
+        title = { Text("Guide", color = Palette.TextHi, fontWeight = FontWeight.Bold) },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Palette.Teal) } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                P("Doppel puts the face from a photo onto a person in a video. Everything runs on your phone. Only the one-time model download uses the internet. Nothing is uploaded.")
+
+                H("How to use it")
+                P("1. Download the models (first time only).\n2. Pick a Face photo: clear, front-facing, good light.\n3. Pick a Video.\n4. Swap preview shows the first frame.\n5. Process video makes the finished clip.")
+
+                H("Quality")
+                P("Standard 128 px: faster, a bit softer.\nHD 256 px: sharper but slower. Needs an extra 400 MB download, and its licence is research-only.")
+                P("Occlusion model: keeps things in front of the face (hand, food, microphone) on top of the new face. About 70 MB.")
+                P("Speed test: tries different ways of running the models and saves the fastest. Needs a face photo and a video loaded. Takes a few minutes.")
+
+                H("Who to swap")
+                P("If the video has several people, tap the one to swap. All people from the whole clip are listed. The app follows that person and leaves the others alone.")
+
+                H("Process video")
+                P("Start and Length: which part of the clip to process.\nFrame rate: more fps looks smoother but takes longer. Each frame takes several seconds, so try a short clip first.\nKeep screen on: off = it keeps working in the background and shows progress in a notification. On = may be faster, but keep Doppel open.\nCancel stops it at any time.")
+
+                H("Where files go")
+                P("Photos: Pictures/Doppel\nVideos: Movies/Doppel\nThe original audio is copied into the new video when it is AAC.")
+
+                H("If something goes wrong")
+                P("Open Details at the bottom. It shows what the app did and where it failed. No face found: use a sharper, closer photo or a different clip start.")
+
+                H("Please note")
+                P("Only use faces of people who agreed to it, and say clearly when a video is edited.")
+            }
+        },
+    )
 }
 
 @Composable
