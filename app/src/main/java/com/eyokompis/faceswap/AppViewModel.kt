@@ -296,6 +296,30 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Makes the previewed moment the start of the part to process. */
+    fun startHere() {
+        val dur = videoDurationSec
+        if (dur < 2f) return
+        val s = previewSec.coerceIn(0f, dur - 1f)
+        val e = startSec + lengthSec
+        startSec = s
+        lengthSec = (if (e - s >= 1f) minOf(e - s, 60f) else minOf(5f, dur - s)).coerceAtLeast(1f)
+    }
+
+    /** Makes the previewed moment the end of the part to process. */
+    fun endHere() {
+        val dur = videoDurationSec
+        if (dur < 2f) return
+        val e = previewSec.coerceIn(1f, dur)
+        if (e - startSec >= 1f) {
+            lengthSec = minOf(e - startSec, 60f)
+        } else {
+            val ns = (e - 5f).coerceAtLeast(0f)
+            startSec = ns
+            lengthSec = (e - ns).coerceAtLeast(1f)
+        }
+    }
+
     fun useAsStart() { startSec = previewSec.coerceAtMost((videoDurationSec - 1f).coerceAtLeast(0f)) }
 
     private fun runDownload(files: List<ModelFile>, label: String = "Downloading HD model", onDone: () -> Unit) {

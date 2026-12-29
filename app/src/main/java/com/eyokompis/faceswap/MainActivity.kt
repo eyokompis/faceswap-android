@@ -361,7 +361,7 @@ private fun Timeline(vm: AppViewModel) {
                             })
                         }
                         .pointerInput(dur) {
-                            var mode = 0 // 0 preview, 1 start, 2 end
+                            var mode = 0 // 0 preview, 1 start, 2 end, 3 move the whole part
                             detectDragGestures(
                                 onDragStart = { o ->
                                     val s0 = vm.startSec.coerceIn(0f, dur - 1f)
@@ -373,12 +373,18 @@ private fun Timeline(vm: AppViewModel) {
                                     mode = when {
                                         ds < grab && ds <= de -> 1
                                         de < grab -> 2
+                                        o.x > sPx && o.x < ePx -> 3
                                         else -> 0
                                     }
                                 },
-                                onDrag = { change, _ ->
+                                onDrag = { change, dragAmount ->
                                     val t = (change.position.x / size.width * dur).coerceIn(0f, dur)
                                     when (mode) {
+                                        3 -> {
+                                            val len = vm.lengthSec
+                                            vm.startSec = (vm.startSec + dragAmount.x / size.width * dur)
+                                                .coerceIn(0f, maxOf(0f, dur - len))
+                                        }
                                         1 -> {
                                             val e0 = vm.startSec + vm.lengthSec
                                             val s = t.coerceIn(maxOf(0f, e0 - 60f), maxOf(0f, e0 - 1f))
@@ -409,8 +415,24 @@ private fun Timeline(vm: AppViewModel) {
                     Text("Process ${mmss(start)}–${mmss(end)} · ${(end - start).toInt()} s", fontSize = 12.sp, color = Palette.TextHi)
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = vm::startHere,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Palette.Teal),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
+                ) { Text("Start here") }
+                OutlinedButton(
+                    onClick = vm::endHere,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Palette.Teal),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
+                ) { Text("End here") }
+            }
             Text(
-                "Tap or drag on the strip to preview that frame. Drag the green ends to choose the part to process.",
+                "Tap the strip to preview a frame, then press Start here or End here. You can also drag the green ends, or drag inside the green part to move it.",
                 fontSize = 12.sp, color = Palette.TextLo,
             )
         }
@@ -798,7 +820,7 @@ private fun GuideDialog(onClose: () -> Unit) {
                 P("Speed test: tries different ways of running the models and saves the fastest. Needs a face photo and a video loaded. Takes a few minutes.")
 
                 H("Preview")
-                P("Timeline: a strip of frames from your video. Tap or drag on it to pick a frame, then press Swap preview to test the result there. Drag the green ends to choose the part to process. Press and hold the result to compare with the original.")
+                P("Timeline: a strip of frames from your video. Tap or drag on it to pick a frame, then press Swap preview to test the result there. Press Start here / End here, or drag the green ends (or the green part itself), to choose what to process. Press and hold the result to compare with the original.")
 
                 H("Who to swap")
                 P("If the video has several people, tap the one to swap. All people from the whole clip are listed. The app follows that person and leaves the others alone.")
