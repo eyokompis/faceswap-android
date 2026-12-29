@@ -303,11 +303,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** Loads the video frame at [previewSec] for the preview. */
+    private var previewJob: kotlinx.coroutines.Job? = null
+
     fun loadPreviewFrame() {
         val uri = videoUri ?: return
         val t = previewSec
         if (working) return
-        viewModelScope.launch {
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
             try {
                 val bmp = withContext(Dispatchers.IO) {
                     val mmr = MediaMetadataRetriever()
@@ -323,6 +326,17 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 error = "Could not read that frame."
             }
         }
+    }
+
+    /** Jumps the preview to [t] seconds, moving the timeline view if needed. */
+    fun jumpTo(t: Float) {
+        val dur = videoDurationSec
+        previewSec = t.coerceIn(0f, dur)
+        if (previewSec < viewStart || previewSec > viewStart + viewLen) {
+            setView(previewSec - viewLen / 2)
+            refreshThumbs()
+        }
+        loadPreviewFrame()
     }
 
     /** Makes the previewed moment the start of the part to process. */

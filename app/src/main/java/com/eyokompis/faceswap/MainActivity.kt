@@ -24,6 +24,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -314,7 +318,9 @@ private fun Timeline(vm: AppViewModel) {
     val dur = vm.videoDurationSec.coerceAtLeast(2f)
     val vl = vm.viewLen.coerceIn(1f, dur)
     val density = LocalDensity.current
-    val grab = with(density) { 30.dp.toPx() }
+    val grab = with(density) { 44.dp.toPx() }
+    var showGoto by remember { mutableStateOf(false) }
+    if (showGoto) GotoDialog(onDismiss = { showGoto = false }) { t -> vm.jumpTo(t); showGoto = false }
     val start = vm.startSec.coerceIn(0f, dur - 1f)
     val end = (start + vm.lengthSec).coerceIn(start + 1f, dur)
     val zoomed = vl < dur - 0.5f
@@ -352,7 +358,7 @@ private fun Timeline(vm: AppViewModel) {
             // Overview of the whole video: drag to move the strip below to another part.
             if (zoomed) {
                 BoxWithConstraints(
-                    Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(8.dp)).background(Palette.Surface2),
+                    Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Surface2),
                 ) {
                     val w = maxWidth
                     Box(
@@ -362,7 +368,7 @@ private fun Timeline(vm: AppViewModel) {
                     )
                     Box(
                         Modifier.offset(x = w * (start / dur)).width((w * ((end - start) / dur)).coerceAtLeast(3.dp))
-                            .fillMaxHeight().padding(vertical = 9.dp).background(Palette.Teal),
+                            .fillMaxHeight().padding(vertical = 14.dp).background(Palette.Teal),
                     )
                     Box(Modifier.offset(x = (w * (vm.previewSec / dur) - 1.dp).coerceIn(0.dp, w - 2.dp)).width(2.dp).fillMaxHeight().background(Color.White))
                     Box(
@@ -374,11 +380,12 @@ private fun Timeline(vm: AppViewModel) {
                                 })
                             }
                             .pointerInput(dur, vl) {
-                                detectDragGestures(
-                                    onDrag = { change, _ ->
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { change, _ ->
                                         vm.setView(change.position.x / size.width * dur - vm.viewLen / 2)
                                     },
                                     onDragEnd = { vm.refreshThumbs() },
+                                    onDragCancel = { vm.refreshThumbs() },
                                 )
                             },
                     ) {}
@@ -386,7 +393,7 @@ private fun Timeline(vm: AppViewModel) {
             }
 
             BoxWithConstraints(
-                Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Surface2),
+                Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Surface2),
             ) {
                 val w = maxWidth
                 val vs = vm.viewStart
@@ -412,8 +419,8 @@ private fun Timeline(vm: AppViewModel) {
                 Box(Modifier.offset(x = ex).width(w - ex).fillMaxHeight().background(Color(0xAA0B0D12)))
                 // Selected part
                 if (ex > sx) Box(Modifier.offset(x = sx).width(ex - sx).fillMaxHeight().border(2.dp, Palette.Teal))
-                if (sf in 0f..1f) Box(Modifier.offset(x = (sx - 5.dp).coerceAtLeast(0.dp)).width(10.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(5.dp)))
-                if (ef in 0f..1f) Box(Modifier.offset(x = (ex - 5.dp).coerceAtMost(w - 10.dp)).width(10.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(5.dp)))
+                if (sf in 0f..1f) Box(Modifier.offset(x = (sx - 8.dp).coerceAtLeast(0.dp)).width(16.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) { Box(Modifier.width(3.dp).height(26.dp).background(Palette.Bg, RoundedCornerShape(2.dp))) }
+                if (ef in 0f..1f) Box(Modifier.offset(x = (ex - 8.dp).coerceAtMost(w - 16.dp)).width(16.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) { Box(Modifier.width(3.dp).height(26.dp).background(Palette.Bg, RoundedCornerShape(2.dp))) }
                 // Preview position
                 val pf = frac(vm.previewSec)
                 if (pf in 0f..1f) Box(Modifier.offset(x = (w * pf - 1.dp).coerceIn(0.dp, w - 2.dp)).width(2.dp).fillMaxHeight().background(Color.White))
@@ -430,7 +437,8 @@ private fun Timeline(vm: AppViewModel) {
                         }
                         .pointerInput(dur, vl) {
                             var mode = 0 // 0 preview, 1 start, 2 end, 3 move the whole part
-                            detectDragGestures(
+                            var grabDx = 0f
+                            detectHorizontalDragGestures(
                                 onDragStart = { o ->
                                     val vs0 = vm.viewStart
                                     val s0 = vm.startSec.coerceIn(0f, dur - 1f)
@@ -445,9 +453,11 @@ private fun Timeline(vm: AppViewModel) {
                                         o.x > sPx && o.x < ePx -> 3
                                         else -> 0
                                     }
+                                    grabDx = when (mode) { 1 -> o.x - sPx; 2 -> o.x - ePx; else -> 0f }
                                 },
-                                onDrag = { change, dragAmount ->
-                                    val t = (vm.viewStart + change.position.x / size.width * vm.viewLen).coerceIn(0f, dur)
+                                onHorizontalDrag = { change, dragAmount ->
+                                    val x = change.position.x - grabDx
+                                    val t = (vm.viewStart + x / size.width * vm.viewLen).coerceIn(0f, dur)
                                     when (mode) {
                                         1 -> {
                                             val e0 = vm.startSec + vm.lengthSec
@@ -462,13 +472,14 @@ private fun Timeline(vm: AppViewModel) {
                                         }
                                         3 -> {
                                             val len = vm.lengthSec
-                                            vm.startSec = (vm.startSec + dragAmount.x / size.width * vm.viewLen)
+                                            vm.startSec = (vm.startSec + dragAmount / size.width * vm.viewLen)
                                                 .coerceIn(0f, maxOf(0f, dur - len))
                                         }
                                         else -> vm.previewSec = t
                                     }
                                 },
                                 onDragEnd = { if (mode == 0) vm.loadPreviewFrame() },
+                                onDragCancel = { if (mode == 0) vm.loadPreviewFrame() },
                             )
                         },
                 ) {}
@@ -484,6 +495,25 @@ private fun Timeline(vm: AppViewModel) {
                     Text("Process ${mmss(start)}–${mmss(end)} · ${(end - start).toInt()} s", fontSize = 12.sp, color = Palette.TextHi)
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((label, d) in listOf("−1 min" to -60f, "−10 s" to -10f, "+10 s" to 10f, "+1 min" to 60f)) {
+                    OutlinedButton(
+                        onClick = { vm.jumpTo(vm.previewSec + d) },
+                        modifier = Modifier.weight(1f).height(40.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Palette.Outline),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp),
+                    ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+                }
+            }
+            OutlinedButton(
+                onClick = { showGoto = true },
+                modifier = Modifier.fillMaxWidth().height(42.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Palette.Outline),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+            ) { Text("Go to a time…") }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = vm::startHere,
@@ -501,12 +531,49 @@ private fun Timeline(vm: AppViewModel) {
                 ) { Text("End here") }
             }
             Text(
-                if (dur > 20f) "Tap the strip to preview a frame, then press Start here or End here. Use − and + to zoom, and drag the bar on top to move to another part of the video. The part to process can be up to 60 s."
+                if (dur > 20f) "Tap the strip to preview a frame, then press Start here or End here. Use − and + to zoom, drag the bar on top, or use the jump buttons and Go to a time. The part to process can be up to 60 s."
                 else "Tap the strip to preview a frame, then press Start here or End here. You can also drag the green ends, or the green part itself.",
                 fontSize = 12.sp, color = Palette.TextLo,
             )
         }
     }
+}
+
+@Composable
+private fun GotoDialog(onDismiss: () -> Unit, onGo: (Float) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val parsed = parseTime(text)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        title = { Text("Go to a time", color = Palette.TextHi, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.filter { c -> c.isDigit() || c == ':' || c == '.' } },
+                    singleLine = true,
+                    placeholder = { Text("1:22:30 or 22:04 or 90") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                Text("Hours:minutes:seconds, minutes:seconds, or just seconds.", fontSize = 12.sp, color = Palette.TextLo)
+            }
+        },
+        confirmButton = { TextButton(onClick = { parsed?.let(onGo) }, enabled = parsed != null) { Text("Go", color = Palette.Teal) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Palette.TextLo) } },
+    )
+}
+
+private fun parseTime(s: String): Float? {
+    if (s.isBlank()) return null
+    val parts = s.split(":")
+    if (parts.size > 3) return null
+    var total = 0f
+    for (p in parts) {
+        val v = p.toFloatOrNull() ?: return null
+        total = total * 60f + v
+    }
+    return total
 }
 
 @Composable
