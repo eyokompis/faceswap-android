@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -65,7 +66,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var selectedFace by mutableStateOf(0); private set
     var scanning by mutableStateOf(false); private set
     /** Small frames spread over the video, shown as a timeline strip. */
-    var thumbs by mutableStateOf<List<Bitmap>>(emptyList()); private set
+    var thumbs by mutableStateOf<List<Bitmap?>>(emptyList()); private set
+    /** The part of the video shown in the timeline strip (zoom / pan for long videos). */
+    var viewStart by mutableStateOf(0f); private set
+    var viewLen by mutableStateOf(0f); private set
+    private var thumbJob: kotlinx.coroutines.Job? = null
     var scanStatus by mutableStateOf(""); private set
     private class Person(val thumb: Bitmap, val gallery: MutableList<FloatArray>, var count: Int, var bestArea: Float)
     private var people: List<Person> = emptyList()
@@ -123,7 +128,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             videoResult = null
             error = null
             log("Video ${frame.width}x${frame.height}, ${secs}s")
-            thumbs = emptyList()
+            setView(0f, minOf(secs.toFloat(), 120f).coerceAtLeast(1f))
             loadThumbs(uri)
             faceChoices = emptyList(); people = emptyList(); selectedFace = 0
             engine?.setTarget(null)
@@ -137,31 +142,55 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadThumbs(uri: Uri) {
-        viewModelScope.launch {
+        thumbJob?.cancel()
+        val vs = viewStart
+        val vl = viewLen
+        val n = 10
+        thumbs = List(n) { null }
+        thumbJob = viewModelScope.launch {
             try {
-                val list = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     val mmr = MediaMetadataRetriever()
-                    val out = mutableListOf<Bitmap>()
+                    val out = arrayOfNulls<Bitmap>(n)
                     try {
                         mmr.setDataSource(app, uri)
-                        val durUs = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000
                         val w0 = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 16
                         val h0 = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 9
                         val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                         val aspect = if (rot == 90 || rot == 270) h0.toFloat() / w0 else w0.toFloat() / h0
                         val th = 128
                         val tw = (th * aspect).toInt().coerceIn(48, 256)
-                        val n = 10
                         for (k in 0 until n) {
-                            val t = durUs * (2 * k + 1) / (2 * n)
-                            mmr.getScaledFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, tw, th)?.let { out.add(it) }
+                            kotlinx.coroutines.currentCoroutineContext().let { if (!it.isActive) return@withContext }
+                            val t = ((vs + vl * (2 * k + 1) / (2f * n)) * 1_000_000).toLong()
+                            out[k] = mmr.getScaledFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, tw, th)
+                            if (videoUri == uri) thumbs = out.toList()
                         }
                     } finally { mmr.release() }
-                    out
                 }
-                if (videoUri == uri) thumbs = list
             } catch (_: Throwable) {}
         }
+    }
+
+    fun setView(start: Float, len: Float = viewLen) {
+        val dur = videoDurationSec
+        val l = len.coerceIn(minOf(5f, dur), maxOf(dur, 1f))
+        viewLen = l
+        viewStart = start.coerceIn(0f, (dur - l).coerceAtLeast(0f))
+    }
+
+    fun refreshThumbs() { videoUri?.let { loadThumbs(it) } }
+
+    /** Zooms the timeline strip in or out around the preview position. */
+    fun zoom(inward: Boolean) {
+        val dur = videoDurationSec
+        val levels = listOf(10f, 30f, 60f, 120f, 300f, 900f, 3600f)
+        val cur = viewLen
+        val next = if (inward) levels.lastOrNull { it < cur - 0.5f } ?: return
+        else (levels.firstOrNull { it > cur + 0.5f } ?: dur).coerceAtMost(dur)
+        val centre = if (previewSec in viewStart..(viewStart + viewLen)) previewSec else viewStart + viewLen / 2
+        setView(centre - next / 2, next)
+        refreshThumbs()
     }
 
     /**

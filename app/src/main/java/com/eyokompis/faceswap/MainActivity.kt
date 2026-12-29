@@ -312,64 +312,133 @@ private fun PresetRow(vm: AppViewModel) {
 @Composable
 private fun Timeline(vm: AppViewModel) {
     val dur = vm.videoDurationSec.coerceAtLeast(2f)
+    val vl = vm.viewLen.coerceIn(1f, dur)
     val density = LocalDensity.current
     val grab = with(density) { 30.dp.toPx() }
     val start = vm.startSec.coerceIn(0f, dur - 1f)
     val end = (start + vm.lengthSec).coerceIn(start + 1f, dur)
+    val zoomed = vl < dur - 0.5f
 
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Timeline", fontWeight = FontWeight.SemiBold, color = Palette.TextHi, modifier = Modifier.weight(1f))
-                Text("Length ${mmss(dur)}", fontSize = 12.sp, color = Palette.TextLo)
+                Column(Modifier.weight(1f)) {
+                    Text("Timeline", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
+                    Text("Video ${mmss(dur)} · showing ${mmss(vm.viewStart)}–${mmss(vm.viewStart + vl)}", fontSize = 12.sp, color = Palette.TextLo)
+                }
+                if (dur > 20f) {
+                    OutlinedButton(
+                        onClick = { vm.zoom(false) },
+                        enabled = zoomed,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Palette.Outline),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+                        modifier = Modifier.size(width = 52.dp, height = 36.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) { Text("−", fontSize = 18.sp) }
+                    Box(Modifier.size(8.dp))
+                    OutlinedButton(
+                        onClick = { vm.zoom(true) },
+                        enabled = vl > 10.5f,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Palette.Outline),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+                        modifier = Modifier.size(width = 52.dp, height = 36.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) { Text("+", fontSize = 18.sp) }
+                }
+            }
+
+            // Overview of the whole video: drag to move the strip below to another part.
+            if (zoomed) {
+                BoxWithConstraints(
+                    Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(8.dp)).background(Palette.Surface2),
+                ) {
+                    val w = maxWidth
+                    Box(
+                        Modifier.offset(x = w * (vm.viewStart / dur)).width((w * (vl / dur)).coerceAtLeast(6.dp)).fillMaxHeight()
+                            .background(Palette.Violet.copy(alpha = 0.35f))
+                            .border(1.5.dp, Palette.Violet, RoundedCornerShape(6.dp)),
+                    )
+                    Box(
+                        Modifier.offset(x = w * (start / dur)).width((w * ((end - start) / dur)).coerceAtLeast(3.dp))
+                            .fillMaxHeight().padding(vertical = 9.dp).background(Palette.Teal),
+                    )
+                    Box(Modifier.offset(x = (w * (vm.previewSec / dur) - 1.dp).coerceIn(0.dp, w - 2.dp)).width(2.dp).fillMaxHeight().background(Color.White))
+                    Box(
+                        Modifier.fillMaxSize()
+                            .pointerInput(dur, vl) {
+                                detectTapGestures(onTap = { o ->
+                                    vm.setView(o.x / size.width * dur - vm.viewLen / 2)
+                                    vm.refreshThumbs()
+                                })
+                            }
+                            .pointerInput(dur, vl) {
+                                detectDragGestures(
+                                    onDrag = { change, _ ->
+                                        vm.setView(change.position.x / size.width * dur - vm.viewLen / 2)
+                                    },
+                                    onDragEnd = { vm.refreshThumbs() },
+                                )
+                            },
+                    ) {}
+                }
             }
 
             BoxWithConstraints(
                 Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Surface2),
             ) {
                 val w = maxWidth
+                val vs = vm.viewStart
+                fun frac(t: Float) = ((t - vs) / vl)
                 // Thumbnails
                 Row(Modifier.fillMaxSize()) {
-                    if (vm.thumbs.isEmpty()) Box(Modifier.fillMaxSize())
                     for (t in vm.thumbs) {
-                        Image(
-                            bitmap = t.asImageBitmap(), contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
+                        if (t != null) {
+                            Image(
+                                bitmap = t.asImageBitmap(), contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                        } else Box(Modifier.weight(1f).fillMaxHeight())
                     }
                 }
-                val sx = w * (start / dur)
-                val ex = w * (end / dur)
+                val sf = frac(start)
+                val ef = frac(end)
+                val sx = w * sf.coerceIn(0f, 1f)
+                val ex = w * ef.coerceIn(0f, 1f)
                 // Dim everything outside the part that will be processed
                 Box(Modifier.width(sx).fillMaxHeight().background(Color(0xAA0B0D12)))
                 Box(Modifier.offset(x = ex).width(w - ex).fillMaxHeight().background(Color(0xAA0B0D12)))
                 // Selected part
-                Box(Modifier.offset(x = sx).width(ex - sx).fillMaxHeight().border(2.dp, Palette.Teal))
-                Box(Modifier.offset(x = (sx - 5.dp).coerceAtLeast(0.dp)).width(10.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(5.dp)))
-                Box(Modifier.offset(x = (ex - 5.dp).coerceAtMost(w - 10.dp)).width(10.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(5.dp)))
+                if (ex > sx) Box(Modifier.offset(x = sx).width(ex - sx).fillMaxHeight().border(2.dp, Palette.Teal))
+                if (sf in 0f..1f) Box(Modifier.offset(x = (sx - 5.dp).coerceAtLeast(0.dp)).width(10.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(5.dp)))
+                if (ef in 0f..1f) Box(Modifier.offset(x = (ex - 5.dp).coerceAtMost(w - 10.dp)).width(10.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(5.dp)))
                 // Preview position
-                Box(Modifier.offset(x = (w * (vm.previewSec / dur) - 1.dp).coerceIn(0.dp, w - 2.dp)).width(2.dp).fillMaxHeight().background(Color.White))
+                val pf = frac(vm.previewSec)
+                if (pf in 0f..1f) Box(Modifier.offset(x = (w * pf - 1.dp).coerceIn(0.dp, w - 2.dp)).width(2.dp).fillMaxHeight().background(Color.White))
 
-                // Touch layer: drag the teal ends to choose the part, anywhere else to move the preview.
+                // Touch layer: drag the teal ends to choose the part, drag inside it to move it,
+                // anywhere else to move the preview.
                 Box(
                     Modifier.fillMaxSize()
-                        .pointerInput(dur) {
+                        .pointerInput(dur, vl) {
                             detectTapGestures(onTap = { o ->
-                                vm.previewSec = (o.x / size.width * dur).coerceIn(0f, dur)
+                                vm.previewSec = (vm.viewStart + o.x / size.width * vm.viewLen).coerceIn(0f, dur)
                                 vm.loadPreviewFrame()
                             })
                         }
-                        .pointerInput(dur) {
+                        .pointerInput(dur, vl) {
                             var mode = 0 // 0 preview, 1 start, 2 end, 3 move the whole part
                             detectDragGestures(
                                 onDragStart = { o ->
+                                    val vs0 = vm.viewStart
                                     val s0 = vm.startSec.coerceIn(0f, dur - 1f)
                                     val e0 = (s0 + vm.lengthSec).coerceIn(s0 + 1f, dur)
-                                    val sPx = s0 / dur * size.width
-                                    val ePx = e0 / dur * size.width
-                                    val ds = kotlin.math.abs(o.x - sPx)
-                                    val de = kotlin.math.abs(o.x - ePx)
+                                    val sPx = (s0 - vs0) / vm.viewLen * size.width
+                                    val ePx = (e0 - vs0) / vm.viewLen * size.width
+                                    val ds = if (s0 in vs0..(vs0 + vm.viewLen)) kotlin.math.abs(o.x - sPx) else Float.MAX_VALUE
+                                    val de = if (e0 in vs0..(vs0 + vm.viewLen)) kotlin.math.abs(o.x - ePx) else Float.MAX_VALUE
                                     mode = when {
                                         ds < grab && ds <= de -> 1
                                         de < grab -> 2
@@ -378,13 +447,8 @@ private fun Timeline(vm: AppViewModel) {
                                     }
                                 },
                                 onDrag = { change, dragAmount ->
-                                    val t = (change.position.x / size.width * dur).coerceIn(0f, dur)
+                                    val t = (vm.viewStart + change.position.x / size.width * vm.viewLen).coerceIn(0f, dur)
                                     when (mode) {
-                                        3 -> {
-                                            val len = vm.lengthSec
-                                            vm.startSec = (vm.startSec + dragAmount.x / size.width * dur)
-                                                .coerceIn(0f, maxOf(0f, dur - len))
-                                        }
                                         1 -> {
                                             val e0 = vm.startSec + vm.lengthSec
                                             val s = t.coerceIn(maxOf(0f, e0 - 60f), maxOf(0f, e0 - 1f))
@@ -395,6 +459,11 @@ private fun Timeline(vm: AppViewModel) {
                                             val s0 = vm.startSec
                                             val e = t.coerceIn(s0 + 1f, maxOf(s0 + 1f, minOf(dur, s0 + 60f)))
                                             vm.lengthSec = e - s0
+                                        }
+                                        3 -> {
+                                            val len = vm.lengthSec
+                                            vm.startSec = (vm.startSec + dragAmount.x / size.width * vm.viewLen)
+                                                .coerceIn(0f, maxOf(0f, dur - len))
                                         }
                                         else -> vm.previewSec = t
                                     }
@@ -432,7 +501,8 @@ private fun Timeline(vm: AppViewModel) {
                 ) { Text("End here") }
             }
             Text(
-                "Tap the strip to preview a frame, then press Start here or End here. You can also drag the green ends, or drag inside the green part to move it.",
+                if (dur > 20f) "Tap the strip to preview a frame, then press Start here or End here. Use − and + to zoom, and drag the bar on top to move to another part of the video. The part to process can be up to 60 s."
+                else "Tap the strip to preview a frame, then press Start here or End here. You can also drag the green ends, or the green part itself.",
                 fontSize = 12.sp, color = Palette.TextLo,
             )
         }
@@ -791,7 +861,7 @@ private fun switchColors() = SwitchDefaults.colors(
 
 private fun mmss(sec: Float): String {
     val t = sec.toInt().coerceAtLeast(0)
-    return "%d:%02d".format(t / 60, t % 60)
+    return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, (t % 3600) / 60, t % 60) else "%d:%02d".format(t / 60, t % 60)
 }
 
 @Composable
@@ -820,7 +890,7 @@ private fun GuideDialog(onClose: () -> Unit) {
                 P("Speed test: tries different ways of running the models and saves the fastest. Needs a face photo and a video loaded. Takes a few minutes.")
 
                 H("Preview")
-                P("Timeline: a strip of frames from your video. Tap or drag on it to pick a frame, then press Swap preview to test the result there. Press Start here / End here, or drag the green ends (or the green part itself), to choose what to process. Press and hold the result to compare with the original.")
+                P("Timeline: a strip of frames from your video. For long videos use − and + to zoom and drag the bar on top to move around. Tap or drag on it to pick a frame, then press Swap preview to test the result there. Press Start here / End here, or drag the green ends (or the green part itself), to choose what to process. Press and hold the result to compare with the original.")
 
                 H("Who to swap")
                 P("If the video has several people, tap the one to swap. All people from the whole clip are listed. The app follows that person and leaves the others alone.")
