@@ -64,6 +64,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var faceChoices by mutableStateOf<List<Bitmap>>(emptyList()); private set
     var selectedFace by mutableStateOf(0); private set
     var scanning by mutableStateOf(false); private set
+    /** Small frames spread over the video, shown as a timeline strip. */
+    var thumbs by mutableStateOf<List<Bitmap>>(emptyList()); private set
     var scanStatus by mutableStateOf(""); private set
     private class Person(val thumb: Bitmap, val gallery: MutableList<FloatArray>, var count: Int, var bestArea: Float)
     private var people: List<Person> = emptyList()
@@ -121,6 +123,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             videoResult = null
             error = null
             log("Video ${frame.width}x${frame.height}, ${secs}s")
+            thumbs = emptyList()
+            loadThumbs(uri)
             faceChoices = emptyList(); people = emptyList(); selectedFace = 0
             engine?.setTarget(null)
             scanFaces()

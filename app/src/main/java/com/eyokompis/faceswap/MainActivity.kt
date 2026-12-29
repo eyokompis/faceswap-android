@@ -19,6 +19,12 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -213,9 +219,12 @@ private fun CreateTab(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: () 
         return
     }
 
-    Section(step = "2", title = "Preview") {
-        if (vm.videoDurationSec > 1f) PreviewScrubber(vm)
+    Section(step = "2", title = "Choose the moment") {
+        if (vm.videoDurationSec > 1f) Timeline(vm)
         if (vm.faceChoices.size > 1 || vm.scanning) FaceChooser(vm)
+    }
+
+    Section(step = "3", title = "Preview") {
         PrimaryButton(
             text = if (vm.working && !vm.processingVideo && !vm.benchRunning) "Working…" else "Swap preview",
             enabled = vm.canSwap,
@@ -226,7 +235,7 @@ private fun CreateTab(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: () 
         vm.resultBitmap?.let { ResultCard(it, vm.resultOriginal, vm.resultInfo, vm.resultUri) }
     }
 
-    if (vm.modelsReady) Section(step = "3", title = "Video") { VideoCard(vm) }
+    Section(step = "4", title = "Video") { VideoCard(vm) }
 }
 
 @Composable
@@ -301,21 +310,109 @@ private fun PresetRow(vm: AppViewModel) {
 }
 
 @Composable
-private fun PreviewScrubber(vm: AppViewModel) {
+private fun Timeline(vm: AppViewModel) {
+    val dur = vm.videoDurationSec.coerceAtLeast(2f)
+    val density = LocalDensity.current
+    val grab = with(density) { 30.dp.toPx() }
+    val start = vm.startSec.coerceIn(0f, dur - 1f)
+    val end = (start + vm.lengthSec).coerceIn(start + 1f, dur)
+
     Card {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Frame at ${mmss(vm.previewSec)}", fontWeight = FontWeight.SemiBold, color = Palette.TextHi, modifier = Modifier.weight(1f))
-                TextButton(onClick = vm::useAsStart) { Text("Use as start", color = Palette.Teal) }
+                Text("Timeline", fontWeight = FontWeight.SemiBold, color = Palette.TextHi, modifier = Modifier.weight(1f))
+                Text("Length ${mmss(dur)}", fontSize = 12.sp, color = Palette.TextLo)
             }
-            Slider(
-                value = vm.previewSec.coerceIn(0f, vm.videoDurationSec),
-                onValueChange = { vm.previewSec = it },
-                onValueChangeFinished = vm::loadPreviewFrame,
-                valueRange = 0f..vm.videoDurationSec,
-                colors = sliderColors(),
+
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Surface2),
+            ) {
+                val w = maxWidth
+                // Thumbnails
+                Row(Modifier.fillMaxSize()) {
+                    if (vm.thumbs.isEmpty()) Box(Modifier.fillMaxSize())
+                    for (t in vm.thumbs) {
+                        Image(
+                            bitmap = t.asImageBitmap(), contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                    }
+                }
+                val sx = w * (start / dur)
+                val ex = w * (end / dur)
+                // Dim everything outside the part that will be processed
+                Box(Modifier.width(sx).fillMaxHeight().background(Color(0xAA0B0D12)))
+                Box(Modifier.offset(x = ex).width(w - ex).fillMaxHeight().background(Color(0xAA0B0D12)))
+                // Selected part
+                Box(Modifier.offset(x = sx).width(ex - sx).fillMaxHeight().border(2.dp, Palette.Teal))
+                Box(Modifier.offset(x = (sx - 5.dp).coerceAtLeast(0.dp)).width(10.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(5.dp)))
+                Box(Modifier.offset(x = (ex - 5.dp).coerceAtMost(w - 10.dp)).width(10.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(5.dp)))
+                // Preview position
+                Box(Modifier.offset(x = (w * (vm.previewSec / dur) - 1.dp).coerceIn(0.dp, w - 2.dp)).width(2.dp).fillMaxHeight().background(Color.White))
+
+                // Touch layer: drag the teal ends to choose the part, anywhere else to move the preview.
+                Box(
+                    Modifier.fillMaxSize()
+                        .pointerInput(dur) {
+                            detectTapGestures(onTap = { o ->
+                                vm.previewSec = (o.x / size.width * dur).coerceIn(0f, dur)
+                                vm.loadPreviewFrame()
+                            })
+                        }
+                        .pointerInput(dur) {
+                            var mode = 0 // 0 preview, 1 start, 2 end
+                            detectDragGestures(
+                                onDragStart = { o ->
+                                    val s0 = vm.startSec.coerceIn(0f, dur - 1f)
+                                    val e0 = (s0 + vm.lengthSec).coerceIn(s0 + 1f, dur)
+                                    val sPx = s0 / dur * size.width
+                                    val ePx = e0 / dur * size.width
+                                    val ds = kotlin.math.abs(o.x - sPx)
+                                    val de = kotlin.math.abs(o.x - ePx)
+                                    mode = when {
+                                        ds < grab && ds <= de -> 1
+                                        de < grab -> 2
+                                        else -> 0
+                                    }
+                                },
+                                onDrag = { change, _ ->
+                                    val t = (change.position.x / size.width * dur).coerceIn(0f, dur)
+                                    when (mode) {
+                                        1 -> {
+                                            val e0 = vm.startSec + vm.lengthSec
+                                            val s = t.coerceIn(maxOf(0f, e0 - 60f), maxOf(0f, e0 - 1f))
+                                            vm.startSec = s
+                                            vm.lengthSec = e0 - s
+                                        }
+                                        2 -> {
+                                            val s0 = vm.startSec
+                                            val e = t.coerceIn(s0 + 1f, maxOf(s0 + 1f, minOf(dur, s0 + 60f)))
+                                            vm.lengthSec = e - s0
+                                        }
+                                        else -> vm.previewSec = t
+                                    }
+                                },
+                                onDragEnd = { if (mode == 0) vm.loadPreviewFrame() },
+                            )
+                        },
+                ) {}
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color.White))
+                    Text("Preview ${mmss(vm.previewSec)}", fontSize = 12.sp, color = Palette.TextHi)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(Palette.Teal))
+                    Text("Process ${mmss(start)}–${mmss(end)} · ${(end - start).toInt()} s", fontSize = 12.sp, color = Palette.TextHi)
+                }
+            }
+            Text(
+                "Tap or drag on the strip to preview that frame. Drag the green ends to choose the part to process.",
+                fontSize = 12.sp, color = Palette.TextLo,
             )
-            Text("Drag to test the swap on any moment.", fontSize = 12.sp, color = Palette.TextLo)
         }
     }
 }
@@ -411,31 +508,10 @@ private fun VideoCard(vm: AppViewModel) {
                 )
                 SecondaryButton("Cancel", onClick = vm::cancelVideo)
             } else {
-                val dur = vm.videoDurationSec
-                val maxLen = 60f
-                val start = vm.startSec.coerceIn(0f, (dur - 1f).coerceAtLeast(0f))
-                val end = (start + vm.lengthSec).coerceIn(start + 1f, dur.coerceAtLeast(start + 1f))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Part to process", fontWeight = FontWeight.SemiBold, color = Palette.TextHi, modifier = Modifier.weight(1f))
-                    Text("${mmss(start)} – ${mmss(end)}  ·  ${(end - start).toInt().coerceAtLeast(1)} s", fontSize = 13.sp, color = Palette.TextLo)
-                }
-                if (dur > 1f) {
-                    RangeSlider(
-                        value = start..end,
-                        onValueChange = { r ->
-                            var s = r.start
-                            var e = r.endInclusive
-                            if (e - s < 1f) { if (s != start) s = e - 1f else e = s + 1f }
-                            if (e - s > maxLen) { if (s != start) e = s + maxLen else s = e - maxLen }
-                            vm.startSec = s.coerceAtLeast(0f)
-                            vm.lengthSec = (e - vm.startSec).coerceAtLeast(1f)
-                        },
-                        valueRange = 0f..dur,
-                        colors = sliderColors(),
-                    )
-                } else {
-                    Text("Clip is about one second long.", fontSize = 12.sp, color = Palette.TextLo)
-                }
+                Text(
+                    "Part: ${mmss(vm.startSec)} – ${mmss(vm.startSec + vm.lengthSec)}  ·  ${vm.lengthSec.toInt().coerceAtLeast(1)} s. Change it in the timeline above.",
+                    fontSize = 13.sp, color = Palette.TextHi,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Frame rate", fontSize = 13.sp, color = Palette.TextLo, modifier = Modifier.padding(end = 4.dp))
                     for (f in listOf(10, 15, 24)) {
