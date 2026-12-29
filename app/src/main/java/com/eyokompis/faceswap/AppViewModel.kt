@@ -136,6 +136,34 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun loadThumbs(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) {
+                    val mmr = MediaMetadataRetriever()
+                    val out = mutableListOf<Bitmap>()
+                    try {
+                        mmr.setDataSource(app, uri)
+                        val durUs = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000
+                        val w0 = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 16
+                        val h0 = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 9
+                        val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                        val aspect = if (rot == 90 || rot == 270) h0.toFloat() / w0 else w0.toFloat() / h0
+                        val th = 128
+                        val tw = (th * aspect).toInt().coerceIn(48, 256)
+                        val n = 10
+                        for (k in 0 until n) {
+                            val t = durUs * (2 * k + 1) / (2 * n)
+                            mmr.getScaledFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, tw, th)?.let { out.add(it) }
+                        }
+                    } finally { mmr.release() }
+                    out
+                }
+                if (videoUri == uri) thumbs = list
+            } catch (_: Throwable) {}
+        }
+    }
+
     /**
      * Samples frames across the whole video, finds the faces in them and groups them by identity,
      * so any person who appears at any point in the clip can be chosen.

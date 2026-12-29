@@ -798,7 +798,7 @@ private fun GuideDialog(onClose: () -> Unit) {
                 P("Speed test: tries different ways of running the models and saves the fastest. Needs a face photo and a video loaded. Takes a few minutes.")
 
                 H("Preview")
-                P("Preview frame: drag the slider to any moment in the video and press Swap preview to test the result there. Press and hold the result to compare with the original. Use as start sets where processing begins.")
+                P("Timeline: a strip of frames from your video. Tap or drag on it to pick a frame, then press Swap preview to test the result there. Drag the green ends to choose the part to process. Press and hold the result to compare with the original.")
 
                 H("Who to swap")
                 P("If the video has several people, tap the one to swap. All people from the whole clip are listed. The app follows that person and leaves the others alone.")
