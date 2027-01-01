@@ -84,7 +84,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Index in [frameFaces] of the chosen person, or -1 if the chosen person is not in this frame. */
     var frameFaceSel by mutableStateOf(-1); private set
     var frameChecked by mutableStateOf(false); private set
-    private var frameFaceData: List<Pair<FloatArray, Int>> = emptyList()
+    private var frameFaceData: List<Triple<FloatArray, Int, Float>> = emptyList()
     private var userPicked = false
     private var lockAtStart = false
     private var frameFaceJob: kotlinx.coroutines.Job? = null
@@ -302,12 +302,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     out
                 }
                 val data = found.map { (_, emb, _) ->
-                    var best = -1; var bestSim = 0.3f
+                    var best = -1; var bestSim = 0.4f
                     people.forEachIndexed { idx, p ->
                         val sim = p.gallery.maxOf { g -> dotp(g, emb) }
                         if (sim > bestSim) { bestSim = sim; best = idx }
                     }
-                    emb to best
+                    Triple(emb, best, bestSim)
                 }
                 frameFaces = found.map { it.first }
                 frameFaceData = data
@@ -323,14 +323,18 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun applyFramePick(i: Int) {
-        val (emb, m) = frameFaceData.getOrNull(i) ?: return
-        if (m >= 0) {
+        val (emb, m, sim) = frameFaceData.getOrNull(i) ?: return
+        if (m >= 0 && sim >= 0.5f) {
+            // Clearly the same person as one already found: reuse them and learn this look too.
+            val g = people[m].gallery
+            if (g.size < 10 && g.maxOf { dotp(it, emb) } < 0.85f) g.add(emb)
             selectFaceInternal(m)
         } else {
+            // Otherwise the face that was tapped IS the target, built from its own look.
             val np = Person(frameFaces[i], mutableListOf(emb), 1, 0f)
             people = people + np
             faceChoices = people.map { it.thumb }
-            frameFaceData = frameFaceData.toMutableList().also { it[i] = emb to people.lastIndex }
+            frameFaceData = frameFaceData.toMutableList().also { it[i] = Triple(emb, people.lastIndex, 1f) }
             selectFaceInternal(people.lastIndex)
         }
         frameFaceSel = i
