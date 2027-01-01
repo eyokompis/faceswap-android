@@ -58,7 +58,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var videoProgress by mutableStateOf<Float?>(null); private set
     var videoStatus by mutableStateOf(""); private set
     var videoResult by mutableStateOf<Uri?>(null); private set
-    private var videoUri: Uri? = null
+    var videoUri by mutableStateOf<Uri?>(null); private set
     @Volatile private var cancelRequested = false
 
     // Face choice in the video
@@ -129,7 +129,6 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             error = null
             log("Video ${frame.width}x${frame.height}, ${secs}s")
             setView(0f, minOf(secs.toFloat(), 120f).coerceAtLeast(1f))
-            loadThumbs(uri)
             faceChoices = emptyList(); people = emptyList(); selectedFace = 0
             engine?.setTarget(null)
             scanFaces()
@@ -326,6 +325,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 error = "Could not read that frame."
             }
         }
+    }
+
+    /** Sets the moment used by Swap preview (and Start/End here) and loads that frame. */
+    fun setPreview(t: Float, load: Boolean = true) {
+        previewSec = t.coerceIn(0f, videoDurationSec)
+        if (load) loadPreviewFrame()
     }
 
     /** Jumps the preview to [t] seconds, moving the timeline view if needed. */

@@ -72,6 +72,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -224,7 +225,7 @@ private fun CreateTab(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: () 
     }
 
     Section(step = "2", title = "Choose the moment") {
-        if (vm.videoDurationSec > 1f) Timeline(vm)
+        if (vm.videoDurationSec > 1f) VideoPicker(vm)
         if (vm.faceChoices.size > 1 || vm.scanning) FaceChooser(vm)
     }
 
@@ -314,225 +315,162 @@ private fun PresetRow(vm: AppViewModel) {
 }
 
 @Composable
-private fun Timeline(vm: AppViewModel) {
+private fun VideoPicker(vm: AppViewModel) {
+    val uri = vm.videoUri ?: return
     val dur = vm.videoDurationSec.coerceAtLeast(2f)
-    val vl = vm.viewLen.coerceIn(1f, dur)
-    val density = LocalDensity.current
-    val grab = with(density) { 44.dp.toPx() }
+    var pos by remember(uri) { mutableStateOf(vm.startSec) }
+    var playing by remember(uri) { mutableStateOf(false) }
+    var playerOk by remember(uri) { mutableStateOf(true) }
+    var stopAt by remember(uri) { mutableStateOf<Float?>(null) }
     var showGoto by remember { mutableStateOf(false) }
-    if (showGoto) GotoDialog(onDismiss = { showGoto = false }) { t -> vm.jumpTo(t); showGoto = false }
+    val viewRef = remember(uri) { arrayOfNulls<android.widget.VideoView>(1) }
     val start = vm.startSec.coerceIn(0f, dur - 1f)
     val end = (start + vm.lengthSec).coerceIn(start + 1f, dur)
-    val zoomed = vl < dur - 0.5f
+    val ar = vm.frameBitmap?.let { it.width.toFloat() / it.height.toFloat() } ?: 1.78f
+
+    fun seek(t: Float, settle: Boolean) {
+        val n = t.coerceIn(0f, dur)
+        pos = n
+        viewRef[0]?.seekTo((n * 1000).toInt())
+        if (settle) vm.setPreview(n)
+    }
+
+    fun pause() {
+        viewRef[0]?.pause()
+        playing = false
+        stopAt = null
+        vm.setPreview(pos)
+    }
+
+    if (showGoto) GotoDialog(onDismiss = { showGoto = false }) { t -> seek(t, !playing); showGoto = false }
+
+    LaunchedEffect(uri, playing) {
+        while (playing) {
+            val v = viewRef[0]
+            if (v != null) {
+                pos = v.currentPosition / 1000f
+                val s = stopAt
+                if (s != null && pos >= s) pause()
+            }
+            kotlinx.coroutines.delay(150)
+        }
+    }
 
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Timeline", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
-                    Text("Video ${mmss(dur)} · showing ${mmss(vm.viewStart)}–${mmss(vm.viewStart + vl)}", fontSize = 12.sp, color = Palette.TextLo)
-                }
-                if (dur > 20f) {
-                    OutlinedButton(
-                        onClick = { vm.zoom(false) },
-                        enabled = zoomed,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Palette.Outline),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
-                        modifier = Modifier.size(width = 52.dp, height = 36.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                    ) { Text("−", fontSize = 18.sp) }
-                    Box(Modifier.size(8.dp))
-                    OutlinedButton(
-                        onClick = { vm.zoom(true) },
-                        enabled = vl > 10.5f,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Palette.Outline),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
-                        modifier = Modifier.size(width = 52.dp, height = 36.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                    ) { Text("+", fontSize = 18.sp) }
-                }
-            }
+            Text("Play the video and mark the part to swap", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
 
-            // Overview of the whole video: drag to move the strip below to another part.
-            if (zoomed) {
-                BoxWithConstraints(
-                    Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Surface2),
-                ) {
-                    val w = maxWidth
-                    Box(
-                        Modifier.offset(x = w * (vm.viewStart / dur)).width((w * (vl / dur)).coerceAtLeast(6.dp)).fillMaxHeight()
-                            .background(Palette.Violet.copy(alpha = 0.35f))
-                            .border(1.5.dp, Palette.Violet, RoundedCornerShape(6.dp)),
-                    )
-                    Box(
-                        Modifier.offset(x = w * (start / dur)).width((w * ((end - start) / dur)).coerceAtLeast(3.dp))
-                            .fillMaxHeight().padding(vertical = 14.dp).background(Palette.Teal),
-                    )
-                    Box(Modifier.offset(x = (w * (vm.previewSec / dur) - 1.dp).coerceIn(0.dp, w - 2.dp)).width(2.dp).fillMaxHeight().background(Color.White))
-                    Box(
-                        Modifier.fillMaxSize()
-                            .pointerInput(dur, vl) {
-                                detectTapGestures(onTap = { o ->
-                                    vm.setView(o.x / size.width * dur - vm.viewLen / 2)
-                                    vm.refreshThumbs()
-                                })
-                            }
-                            .pointerInput(dur, vl) {
-                                detectHorizontalDragGestures(
-                                    onHorizontalDrag = { change, _ ->
-                                        vm.setView(change.position.x / size.width * dur - vm.viewLen / 2)
-                                    },
-                                    onDragEnd = { vm.refreshThumbs() },
-                                    onDragCancel = { vm.refreshThumbs() },
-                                )
-                            },
-                    ) {}
-                }
-            }
-
-            BoxWithConstraints(
-                Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Surface2),
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(ar.coerceIn(0.6f, 2.2f))
+                    .clip(RoundedCornerShape(12.dp)).background(Color.Black),
+                contentAlignment = Alignment.Center,
             ) {
-                val w = maxWidth
-                val vs = vm.viewStart
-                fun frac(t: Float) = ((t - vs) / vl)
-                // Thumbnails
-                Row(Modifier.fillMaxSize()) {
-                    for (t in vm.thumbs) {
-                        if (t != null) {
-                            Image(
-                                bitmap = t.asImageBitmap(), contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
-                        } else Box(Modifier.weight(1f).fillMaxHeight())
+                if (playerOk) {
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { ctx ->
+                            android.widget.VideoView(ctx).apply {
+                                setOnPreparedListener { seekTo((pos * 1000).toInt()) }
+                                setOnCompletionListener { playing = false; stopAt = null }
+                                setOnErrorListener { _, _, _ -> playerOk = false; playing = false; true }
+                                setVideoURI(uri)
+                                viewRef[0] = this
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        onRelease = { it.stopPlayback(); viewRef[0] = null },
+                    )
+                } else {
+                    vm.frameBitmap?.let {
+                        Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                     }
                 }
-                val sf = frac(start)
-                val ef = frac(end)
-                val sx = w * sf.coerceIn(0f, 1f)
-                val ex = w * ef.coerceIn(0f, 1f)
-                // Dim everything outside the part that will be processed
-                Box(Modifier.width(sx).fillMaxHeight().background(Color(0xAA0B0D12)))
-                Box(Modifier.offset(x = ex).width(w - ex).fillMaxHeight().background(Color(0xAA0B0D12)))
-                // Selected part
-                if (ex > sx) Box(Modifier.offset(x = sx).width(ex - sx).fillMaxHeight().border(2.dp, Palette.Teal))
-                if (sf in 0f..1f) Box(Modifier.offset(x = (sx - 8.dp).coerceAtLeast(0.dp)).width(16.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) { Box(Modifier.width(3.dp).height(26.dp).background(Palette.Bg, RoundedCornerShape(2.dp))) }
-                if (ef in 0f..1f) Box(Modifier.offset(x = (ex - 8.dp).coerceAtMost(w - 16.dp)).width(16.dp).fillMaxHeight().background(Palette.Teal, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) { Box(Modifier.width(3.dp).height(26.dp).background(Palette.Bg, RoundedCornerShape(2.dp))) }
-                // Preview position
-                val pf = frac(vm.previewSec)
-                if (pf in 0f..1f) Box(Modifier.offset(x = (w * pf - 1.dp).coerceIn(0.dp, w - 2.dp)).width(2.dp).fillMaxHeight().background(Color.White))
+            }
+            if (!playerOk) {
+                Text("This video can't be played here, but you can still pick a moment with the slider.", fontSize = 12.sp, color = Palette.TextLo)
+            }
 
-                // Touch layer: drag the teal ends to choose the part, drag inside it to move it,
-                // anywhere else to move the preview.
-                Box(
-                    Modifier.fillMaxSize()
-                        .pointerInput(dur, vl) {
-                            detectTapGestures(onTap = { o ->
-                                vm.previewSec = (vm.viewStart + o.x / size.width * vm.viewLen).coerceIn(0f, dur)
-                                vm.loadPreviewFrame()
-                            })
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = {
+                        if (playing) pause() else {
+                            stopAt = null
+                            if (pos >= dur - 0.5f) seek(0f, false)
+                            viewRef[0]?.start(); playing = true
                         }
-                        .pointerInput(dur, vl) {
-                            var mode = 0 // 0 preview, 1 start, 2 end, 3 move the whole part
-                            var grabDx = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { o ->
-                                    val vs0 = vm.viewStart
-                                    val s0 = vm.startSec.coerceIn(0f, dur - 1f)
-                                    val e0 = (s0 + vm.lengthSec).coerceIn(s0 + 1f, dur)
-                                    val sPx = (s0 - vs0) / vm.viewLen * size.width
-                                    val ePx = (e0 - vs0) / vm.viewLen * size.width
-                                    val ds = if (s0 in vs0..(vs0 + vm.viewLen)) kotlin.math.abs(o.x - sPx) else Float.MAX_VALUE
-                                    val de = if (e0 in vs0..(vs0 + vm.viewLen)) kotlin.math.abs(o.x - ePx) else Float.MAX_VALUE
-                                    mode = when {
-                                        ds < grab && ds <= de -> 1
-                                        de < grab -> 2
-                                        o.x > sPx && o.x < ePx -> 3
-                                        else -> 0
-                                    }
-                                    grabDx = when (mode) { 1 -> o.x - sPx; 2 -> o.x - ePx; else -> 0f }
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    val x = change.position.x - grabDx
-                                    val t = (vm.viewStart + x / size.width * vm.viewLen).coerceIn(0f, dur)
-                                    when (mode) {
-                                        1 -> {
-                                            val e0 = vm.startSec + vm.lengthSec
-                                            val s = t.coerceIn(maxOf(0f, e0 - 60f), maxOf(0f, e0 - 1f))
-                                            vm.startSec = s
-                                            vm.lengthSec = e0 - s
-                                        }
-                                        2 -> {
-                                            val s0 = vm.startSec
-                                            val e = t.coerceIn(s0 + 1f, maxOf(s0 + 1f, minOf(dur, s0 + 60f)))
-                                            vm.lengthSec = e - s0
-                                        }
-                                        3 -> {
-                                            val len = vm.lengthSec
-                                            vm.startSec = (vm.startSec + dragAmount / size.width * vm.viewLen)
-                                                .coerceIn(0f, maxOf(0f, dur - len))
-                                        }
-                                        else -> vm.previewSec = t
-                                    }
-                                },
-                                onDragEnd = { if (mode == 0) vm.loadPreviewFrame() },
-                                onDragCancel = { if (mode == 0) vm.loadPreviewFrame() },
-                            )
-                        },
-                ) {}
+                    },
+                    enabled = playerOk,
+                    modifier = Modifier.width(110.dp).height(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Teal, contentColor = Palette.Bg),
+                ) { Text(if (playing) "Pause" else "Play", fontWeight = FontWeight.SemiBold) }
+                Text("${mmss(pos)} / ${mmss(dur)}", color = Palette.TextHi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color.White))
-                    Text("Preview ${mmss(vm.previewSec)}", fontSize = 12.sp, color = Palette.TextHi)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(Palette.Teal))
-                    Text("Process ${mmss(start)}–${mmss(end)} · ${(end - start).toInt()} s", fontSize = 12.sp, color = Palette.TextHi)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((label, d) in listOf("−1 min" to -60f, "−10 s" to -10f, "+10 s" to 10f, "+1 min" to 60f)) {
+            Slider(
+                value = pos.coerceIn(0f, dur),
+                onValueChange = { seek(it, false) },
+                onValueChangeFinished = { if (!playing) vm.setPreview(pos) },
+                valueRange = 0f..dur,
+                colors = sliderColors(),
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((label, d) in listOf("−10 s" to -10f, "−1 s" to -1f, "+1 s" to 1f, "+10 s" to 10f)) {
                     OutlinedButton(
-                        onClick = { vm.jumpTo(vm.previewSec + d) },
+                        onClick = { seek(pos + d, !playing) },
                         modifier = Modifier.weight(1f).height(40.dp),
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, Palette.Outline),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp),
-                    ) { Text(label, fontSize = 12.sp, maxLines = 1) }
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) { Text(label, fontSize = 13.sp) }
+                }
+                if (dur > 60f) {
+                    OutlinedButton(
+                        onClick = { showGoto = true },
+                        modifier = Modifier.weight(1.2f).height(40.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Palette.Outline),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) { Text("Go to…", fontSize = 13.sp) }
                 }
             }
-            OutlinedButton(
-                onClick = { showGoto = true },
-                modifier = Modifier.fillMaxWidth().height(42.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Palette.Outline),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
-            ) { Text("Go to a time…") }
+
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
-                    onClick = vm::startHere,
-                    modifier = Modifier.weight(1f),
+                    onClick = { vm.setPreview(pos, false); vm.startHere() },
+                    modifier = Modifier.weight(1f).height(50.dp),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Palette.Teal),
+                    border = BorderStroke(1.5.dp, Palette.Teal),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
-                ) { Text("Start here") }
+                ) { Text("Set start", fontWeight = FontWeight.SemiBold) }
                 OutlinedButton(
-                    onClick = vm::endHere,
-                    modifier = Modifier.weight(1f),
+                    onClick = { vm.setPreview(pos, false); vm.endHere() },
+                    modifier = Modifier.weight(1f).height(50.dp),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Palette.Teal),
+                    border = BorderStroke(1.5.dp, Palette.Teal),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Teal),
-                ) { Text("End here") }
+                ) { Text("Set end", fontWeight = FontWeight.SemiBold) }
+            }
+
+            Surface(shape = RoundedCornerShape(12.dp), color = Palette.Surface2) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Will be swapped", fontSize = 11.sp, color = Palette.TextLo)
+                        Text("${mmss(start)} → ${mmss(end)}  ·  ${(end - start).toInt()} s", color = Palette.TextHi, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = {
+                        seek(start, false)
+                        viewRef[0]?.start(); playing = true; stopAt = end
+                    }, enabled = playerOk) { Text("Play part", color = Palette.Teal) }
+                }
             }
             Text(
-                if (dur > 20f) "Tap the strip to preview a frame, then press Start here or End here. Use − and + to zoom, drag the bar on top, or use the jump buttons and Go to a time. The part to process can be up to 60 s."
-                else "Tap the strip to preview a frame, then press Start here or End here. You can also drag the green ends, or the green part itself.",
+                "Pause on the moment you want, then press Set start. Play on and press Set end. The part can be up to 60 s. The paused frame is the one used by Swap preview.",
                 fontSize = 12.sp, color = Palette.TextLo,
             )
         }
@@ -957,7 +895,7 @@ private fun GuideDialog(onClose: () -> Unit) {
                 P("Speed test: tries different ways of running the models and saves the fastest. Needs a face photo and a video loaded. Takes a few minutes.")
 
                 H("Preview")
-                P("Timeline: a strip of frames from your video. For long videos use − and + to zoom and drag the bar on top to move around. Tap or drag on it to pick a frame, then press Swap preview to test the result there. Press Start here / End here, or drag the green ends (or the green part itself), to choose what to process. Press and hold the result to compare with the original.")
+                P("Video player: play your video, pause where you want the swap to begin and press Set start. Play on and press Set end (up to 60 s). Use the slider and the ±1 s / ±10 s buttons to find the spot, or Go to… for long videos. Play part replays the chosen part. The paused frame is used by Swap preview. Press and hold the result to compare with the original.")
 
                 H("Who to swap")
                 P("If the video has several people, tap the one to swap. All people from the whole clip are listed. The app follows that person and leaves the others alone.")
