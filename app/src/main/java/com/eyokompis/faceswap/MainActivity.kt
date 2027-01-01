@@ -986,7 +986,7 @@ private fun GuideDialog(onClose: () -> Unit) {
                 P("If the video has several people, tap the one to swap. All people from the whole clip are listed. The app follows that person and leaves the others alone.")
 
                 H("Process video")
-                P("Start and Length: which part of the clip to process.\nFrame rate: lower than the video's own rate looks choppy. "Video" matches the original for the smoothest result, but takes longest. Each frame takes several seconds, so try a short clip first.\nKeep screen on: off = it keeps working in the background and shows progress in a notification. On = may be faster, but keep Doppel open.\nCancel stops it at any time.")
+                P("Start and Length: which part of the clip to process.\nFrame rate: lower than the video's own rate looks choppy. Video matches the original for the smoothest result, but takes longest. Each frame takes several seconds, so try a short clip first.\nKeep screen on: off = it keeps working in the background and shows progress in a notification. On = may be faster, but keep Doppel open.\nCancel stops it at any time.")
 
                 H("Presets")
                 P("Fast, Balanced and Best set quality, frame rate and the extras in one tap. You can still change each setting afterwards.")

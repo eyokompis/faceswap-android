@@ -164,7 +164,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             for (i in 0 until ex.trackCount) {
                 val f = ex.getTrackFormat(i)
                 if ((f.getString(android.media.MediaFormat.KEY_MIME) ?: "").startsWith("video/") && f.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) {
-                    r = Math.round(f.getNumber(android.media.MediaFormat.KEY_FRAME_RATE).toFloat())
+                    r = Math.round(f.getNumber(android.media.MediaFormat.KEY_FRAME_RATE)?.toFloat() ?: 0f)
                     break
                 }
             }
