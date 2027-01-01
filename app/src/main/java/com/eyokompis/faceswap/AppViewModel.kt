@@ -52,6 +52,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var startSec by mutableStateOf(0f)
     var lengthSec by mutableStateOf(5f)
     var fps by mutableStateOf(15)
+    /** Frame rate of the loaded video, capped at 30. */
+    var sourceFps by mutableStateOf(30); private set
+    /** 0 in [fps] means "same as the video". */
+    val outFps get() = if (fps <= 0) sourceFps else fps
     /** Keep the screen on while processing (can be faster than background mode on some phones). */
     var keepScreenOn by mutableStateOf(false)
     /** 0..1 while a video is being processed, null otherwise. */
@@ -130,6 +134,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val frame = mmr.getFrameAtTime(0) ?: throw IllegalStateException("no frame")
             frameImg = Img.fromBitmap(frame)
             frameBitmap = frame
+            sourceFps = readSourceFps(uri)
             videoUri = uri
             videoDurationSec = secs.toFloat()
             startSec = 0f
@@ -149,6 +154,22 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         } finally {
             mmr.release()
         }
+    }
+
+    private fun readSourceFps(uri: Uri): Int {
+        val ex = android.media.MediaExtractor()
+        return try {
+            ex.setDataSource(app, uri, null)
+            var r = 0
+            for (i in 0 until ex.trackCount) {
+                val f = ex.getTrackFormat(i)
+                if ((f.getString(android.media.MediaFormat.KEY_MIME) ?: "").startsWith("video/") && f.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) {
+                    r = Math.round(f.getNumber(android.media.MediaFormat.KEY_FRAME_RATE).toFloat())
+                    break
+                }
+            }
+            (if (r in 5..240) r else 30).coerceAtMost(30)
+        } catch (e: Throwable) { 30 } finally { ex.release() }
     }
 
     private fun loadThumbs(uri: Uri) {
@@ -522,7 +543,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     enum class Preset(val label: String, val hd: Boolean, val fps: Int, val occ: Boolean, val enh: Boolean, val hint: String) {
         FAST("Fast", false, 10, false, false, "Standard quality, 10 fps. Quickest, good for tests."),
         BALANCED("Balanced", true, 15, true, false, "HD if installed, occlusion on, 15 fps."),
-        BEST("Best", true, 24, true, true, "HD, occlusion, face enhancer, 24 fps. Slowest."),
+        BEST("Best", true, 0, true, true, "HD, occlusion, face enhancer, same frame rate as the video (up to 30 fps). Slowest, smoothest."),
     }
 
     fun applyPreset(p: Preset) {
@@ -614,7 +635,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val chosen = mode
         val start = startSec
         val length = lengthSec
-        val rate = fps
+        val rate = outFps
         error = null
         videoResult = null
         cancelRequested = false

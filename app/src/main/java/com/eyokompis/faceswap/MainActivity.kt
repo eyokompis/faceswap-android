@@ -697,8 +697,9 @@ private fun VideoCard(vm: AppViewModel) {
                     for (f in listOf(10, 15, 24)) {
                         FilterChip(selected = vm.fps == f, onClick = { vm.fps = f }, label = { Text("$f fps") }, colors = chipColors())
                     }
+                    FilterChip(selected = vm.fps <= 0, onClick = { vm.fps = 0 }, label = { Text("Video · ${vm.sourceFps}") }, colors = chipColors())
                 }
-                val frames = (vm.lengthSec.toInt().coerceAtLeast(1)) * vm.fps
+                val frames = (vm.lengthSec.toInt().coerceAtLeast(1)) * vm.outFps
                 Text(
                     "$frames frames. Each takes a few seconds, so start with a short part.",
                     fontSize = 12.sp, color = Palette.TextLo,
@@ -985,7 +986,7 @@ private fun GuideDialog(onClose: () -> Unit) {
                 P("If the video has several people, tap the one to swap. All people from the whole clip are listed. The app follows that person and leaves the others alone.")
 
                 H("Process video")
-                P("Start and Length: which part of the clip to process.\nFrame rate: more fps looks smoother but takes longer. Each frame takes several seconds, so try a short clip first.\nKeep screen on: off = it keeps working in the background and shows progress in a notification. On = may be faster, but keep Doppel open.\nCancel stops it at any time.")
+                P("Start and Length: which part of the clip to process.\nFrame rate: lower than the video's own rate looks choppy. "Video" matches the original for the smoothest result, but takes longest. Each frame takes several seconds, so try a short clip first.\nKeep screen on: off = it keeps working in the background and shows progress in a notification. On = may be faster, but keep Doppel open.\nCancel stops it at any time.")
 
                 H("Presets")
                 P("Fast, Balanced and Best set quality, frame rate and the extras in one tap. You can still change each setting afterwards.")
