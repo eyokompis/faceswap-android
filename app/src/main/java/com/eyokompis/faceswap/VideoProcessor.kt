@@ -76,7 +76,7 @@ class VideoProcessor(private val ctx: Context) {
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE, (w.toLong() * h * fps / 8).toInt().coerceIn(2_000_000, 16_000_000))
+                setInteger(MediaFormat.KEY_BIT_RATE, (w.toLong() * h * maxOf(fps, 24) * 12 / 100).toInt().coerceIn(5_000_000, 24_000_000))
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
