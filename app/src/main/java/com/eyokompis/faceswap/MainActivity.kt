@@ -72,6 +72,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -139,6 +140,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: () -> Unit) {
     var tab by remember { mutableStateOf(0) }
+    var page by rememberSaveable { mutableStateOf(0) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(page, tab) { scroll.scrollTo(0) }
     var showGuide by remember { mutableStateOf(false) }
     if (showGuide) GuideDialog { showGuide = false }
 
@@ -147,12 +151,12 @@ private fun MainScreen(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: ()
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             if (vm.downloading) DownloadBanner(vm)
-            if (tab == 0) CreateTab(vm, onPickFace, onPickVideo) else SettingsTab(vm)
+            if (tab == 0) CreateTab(vm, page, { page = it }, onPickFace, onPickVideo) else SettingsTab(vm)
             Box(Modifier.height(8.dp))
         }
         NavigationBar(containerColor = Palette.Surface, tonalElevation = 0.dp) {
@@ -200,47 +204,102 @@ private fun TopBar(onGuide: () -> Unit) {
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-private fun CreateTab(vm: AppViewModel, onPickFace: () -> Unit, onPickVideo: () -> Unit) {
+private fun CreateTab(vm: AppViewModel, page: Int, setPage: (Int) -> Unit, onPickFace: () -> Unit, onPickVideo: () -> Unit) {
     if (!vm.modelsReady) {
         SetupCard(vm)
         return
     }
 
-    Section(step = "1", title = "Pick") {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            PickTile("Face", "A clear, front-facing photo", vm.sourceBitmap, onPickFace, Modifier.weight(1f))
-            PickTile("Video", "The clip to edit", vm.frameBitmap, onPickVideo, Modifier.weight(1f))
-        }
-        PresetRow(vm)
-    }
-
     val ready = vm.sourceBitmap != null && vm.frameBitmap != null
-    if (!ready) {
-        Text(
-            "Pick a face photo and a video to continue.",
-            fontSize = 13.sp, color = Palette.TextLo,
-        )
-        vm.error?.let { Text(it, color = Palette.Error, fontSize = 14.sp) }
-        return
+    val pg = if (ready) page.coerceIn(0, 2) else 0
+    Stepper(pg, ready, setPage)
+
+    if (pg == 0) {
+        Section(step = "1", title = "Pick a face and a video") {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PickTile("Face", "A clear, front-facing photo", vm.sourceBitmap, onPickFace, Modifier.weight(1f))
+                PickTile("Video", "The clip to edit", vm.frameBitmap, onPickVideo, Modifier.weight(1f))
+            }
+            PresetRow(vm)
+        }
+        if (!ready) {
+            Text("Pick a face photo and a video to continue.", fontSize = 13.sp, color = Palette.TextLo)
+            vm.error?.let { Text(it, color = Palette.Error, fontSize = 14.sp) }
+        }
+        NavRow(null, "Next: choose the moment", ready) { setPage(1) }
     }
 
-    Section(step = "2", title = "Choose the moment") {
-        if (vm.videoDurationSec > 1f) VideoPicker(vm)
-        if (vm.faceChoices.size > 1 || vm.scanning) FaceChooser(vm)
+    if (pg == 1) {
+        Section(step = "2", title = "Choose the moment and the person") {
+            if (vm.videoDurationSec > 1f) VideoPicker(vm)
+            if (vm.faceChoices.isNotEmpty() || vm.scanning) FaceChooser(vm)
+        }
+        NavRow({ setPage(0) }, "Next: swap", true) { setPage(2) }
     }
 
-    Section(step = "3", title = "Preview") {
-        PrimaryButton(
-            text = if (vm.working && !vm.processingVideo && !vm.benchRunning) "Working…" else "Swap preview",
-            enabled = vm.canSwap,
-            busy = vm.working && !vm.processingVideo && !vm.benchRunning,
-            onClick = vm::swap,
-        )
-        vm.error?.let { Text(it, color = Palette.Error, fontSize = 14.sp) }
-        vm.resultBitmap?.let { ResultCard(it, vm.resultOriginal, vm.resultInfo, vm.resultUri) }
+    if (pg == 2) {
+        Section(step = "3", title = "Preview") {
+            PrimaryButton(
+                text = if (vm.working && !vm.processingVideo && !vm.benchRunning) "Working…" else "Swap preview",
+                enabled = vm.canSwap,
+                busy = vm.working && !vm.processingVideo && !vm.benchRunning,
+                onClick = vm::swap,
+            )
+            vm.error?.let { Text(it, color = Palette.Error, fontSize = 14.sp) }
+            vm.resultBitmap?.let { ResultCard(it, vm.resultOriginal, vm.resultInfo, vm.resultUri) }
+        }
+        Section(step = "4", title = "Video") { VideoCard(vm) }
+        NavRow({ setPage(1) }, null, true) {}
     }
+}
 
-    Section(step = "4", title = "Video") { VideoCard(vm) }
+@Composable
+private fun Stepper(page: Int, ready: Boolean, onSelect: (Int) -> Unit) {
+    val labels = listOf("Pick", "Moment", "Swap")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        labels.forEachIndexed { i, l ->
+            val on = i == page
+            val enabled = i == 0 || ready
+            Surface(
+                modifier = Modifier.weight(1f).height(40.dp).clickable(enabled = enabled) { onSelect(i) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (on) Palette.Violet.copy(alpha = 0.30f) else Palette.Surface,
+                border = BorderStroke(1.dp, if (on) Palette.Violet else Palette.Outline),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("${i + 1}  $l", fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (enabled) Palette.TextHi else Palette.TextLo)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavRow(onBack: (() -> Unit)?, nextLabel: String?, nextEnabled: Boolean, onNext: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        if (onBack != null) {
+            OutlinedButton(
+                onClick = onBack,
+                modifier = Modifier.weight(1f).height(54.dp),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Palette.Outline),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextHi),
+            ) { Text("Back") }
+        }
+        if (nextLabel != null) {
+            Button(
+                onClick = onNext,
+                enabled = nextEnabled,
+                modifier = Modifier.weight(if (onBack != null) 2f else 1f).height(54.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Palette.Violet, contentColor = Color.White,
+                    disabledContainerColor = Palette.Surface2, disabledContentColor = Palette.TextLo,
+                ),
+            ) { Text(nextLabel, fontWeight = FontWeight.SemiBold, fontSize = 16.sp) }
+        }
+    }
 }
 
 @Composable
@@ -535,7 +594,7 @@ private fun FaceChooser(vm: AppViewModel) {
                     )
                 }
             }
-            Text("People from the whole clip, not just the first second. Tap one. The app follows them and leaves everyone else alone.", fontSize = 12.sp, color = Palette.TextLo)
+            Text("People found in the whole clip, not just the first second. Tap the one to swap. The app follows them and leaves everyone else alone.", fontSize = 12.sp, color = Palette.TextLo)
         }
     }
 }
@@ -886,7 +945,8 @@ private fun GuideDialog(onClose: () -> Unit) {
                 P("Doppel puts the face from a photo onto a person in a video. Everything runs on your phone. Only the one-time model download uses the internet. Nothing is uploaded.")
 
                 H("How to use it")
-                P("Create tab:\n1. Download the models (first time only).\n2. Pick a Face photo: clear, front-facing, good light.\n3. Pick a Video.\n4. Preview: test the swap on any frame.\n5. Video: choose the part to process and tap Process video.\nSettings tab: extra models, speed and diagnostics.")
+                P("Create tab has three pages (tap the steps at the top, or use Next and Back):\n1. Pick: choose a face photo (clear, front-facing, good light) and a video. Models download first time only.\n2. Moment: play the video, mark the start and end, and tap the person to swap.\n3. Swap: test a preview, then process the video.\nSettings tab: extra models, speed and diagnostics.")
+
 
                 H("Quality")
                 P("Standard 128 px: faster, a bit softer.\nHD 256 px: sharper but slower. Needs an extra 400 MB download, and its licence is research-only.")
