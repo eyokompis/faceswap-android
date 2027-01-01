@@ -579,6 +579,30 @@ private fun FaceChooser(vm: AppViewModel) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Who to swap in the video", fontWeight = FontWeight.SemiBold, color = Palette.TextHi)
             if (vm.scanning) Text(vm.scanStatus.ifEmpty { "Please wait…" }, fontSize = 12.sp, color = Palette.TextLo)
+            if (!vm.scanning && vm.frameChecked) {
+                Text("In the frame you are looking at", fontSize = 12.sp, color = Palette.TextLo)
+                if (vm.frameFaces.isEmpty()) {
+                    Text("No face found in this frame. Move the video to a moment where the person is visible.", fontSize = 12.sp, color = Palette.TextLo)
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        vm.frameFaces.forEachIndexed { i, bmp ->
+                            val sel = vm.frameFaceSel == i
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Face in this frame ${i + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(if (sel) 3.dp else 1.dp, if (sel) Palette.Teal else Palette.Outline, RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !vm.working) { vm.pickFrameFace(i) },
+                            )
+                        }
+                    }
+                    if (vm.frameFaceSel < 0) Text("The chosen person is not in this frame. Tap a face here to swap them instead.", fontSize = 12.sp, color = Palette.TextLo)
+                }
+                Text("People found in the whole clip", fontSize = 12.sp, color = Palette.TextLo)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                 vm.faceChoices.forEachIndexed { i, bmp ->
                     val sel = vm.selectedFace == i

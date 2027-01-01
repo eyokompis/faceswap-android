@@ -75,6 +75,15 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private class Person(val thumb: Bitmap, val gallery: MutableList<FloatArray>, var count: Int, var bestArea: Float)
     private var people: List<Person> = emptyList()
 
+    // Faces in the frame the user is looking at
+    var frameFaces by mutableStateOf<List<Bitmap>>(emptyList()); private set
+    /** Index in [frameFaces] of the chosen person, or -1 if the chosen person is not in this frame. */
+    var frameFaceSel by mutableStateOf(-1); private set
+    var frameChecked by mutableStateOf(false); private set
+    private var frameFaceData: List<Pair<FloatArray, Int>> = emptyList()
+    private var userPicked = false
+    private var frameFaceJob: kotlinx.coroutines.Job? = null
+
     // Speed test
     var benchRunning by mutableStateOf(false); private set
     val benchLines = mutableStateListOf<String>()
@@ -130,6 +139,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             log("Video ${frame.width}x${frame.height}, ${secs}s")
             setView(0f, minOf(secs.toFloat(), 120f).coerceAtLeast(1f))
             faceChoices = emptyList(); people = emptyList(); selectedFace = 0
+            frameFaces = emptyList(); frameFaceData = emptyList(); frameFaceSel = -1; frameChecked = false; userPicked = false
             engine?.setTarget(null)
             scanFaces()
         } catch (e: Exception) {
@@ -249,9 +259,62 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             } finally {
                 scanning = false
                 scanStatus = ""
+                detectFrameFaces()
             }
         }
     }
+
+    /** Finds the faces in the frame being previewed, so the person can be picked right there. */
+    private fun detectFrameFaces() {
+        val bmp = frameBitmap ?: return
+        if (!modelsReady || scanning || working) return
+        frameFaceJob?.cancel()
+        frameFaceJob = viewModelScope.launch {
+            try {
+                val found = withContext(Dispatchers.Default) {
+                    val e = engine ?: SwapEngine(app).also { engine = it }
+                    val img = Img.fromBitmap(bmp, 1280)
+                    val full = img.toBitmap()
+                    val out = e.detectFaces(img).map { f -> Triple(cropFace(full, f), e.embedFace(img, f), f.area) }
+                    if (full !== bmp) full.recycle()
+                    out
+                }
+                val data = found.map { (_, emb, _) ->
+                    var best = -1; var bestSim = 0.3f
+                    people.forEachIndexed { idx, p ->
+                        val sim = p.gallery.maxOf { g -> dotp(g, emb) }
+                        if (sim > bestSim) { bestSim = sim; best = idx }
+                    }
+                    emb to best
+                }
+                frameFaces = found.map { it.first }
+                frameFaceData = data
+                frameChecked = true
+                val inFrame = data.indexOfFirst { it.second == selectedFace }
+                if (inFrame >= 0) frameFaceSel = inFrame
+                else { frameFaceSel = -1; if (!userPicked && data.isNotEmpty()) applyFramePick(0) }
+            } catch (t: Throwable) {
+                log("Frame faces: ${t.message}")
+            }
+        }
+    }
+
+    private fun applyFramePick(i: Int) {
+        val (emb, m) = frameFaceData.getOrNull(i) ?: return
+        if (m >= 0) {
+            selectFaceInternal(m)
+        } else {
+            val np = Person(frameFaces[i], mutableListOf(emb), 1, 0f)
+            people = people + np
+            faceChoices = people.map { it.thumb }
+            frameFaceData = frameFaceData.toMutableList().also { it[i] = emb to people.lastIndex }
+            selectFaceInternal(people.lastIndex)
+        }
+        frameFaceSel = i
+    }
+
+    /** The user tapped a face in the current frame. */
+    fun pickFrameFace(i: Int) { userPicked = true; applyFramePick(i) }
 
     private fun dotp(a: FloatArray, b: FloatArray): Float {
         var d = 0f
@@ -269,6 +332,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun selectFace(i: Int) {
+        userPicked = true
+        selectFaceInternal(i)
+        frameFaceSel = frameFaceData.indexOfFirst { it.second == i }
+    }
+
+    private fun selectFaceInternal(i: Int) {
         val p = people.getOrNull(i) ?: return
         selectedFace = i
         engine?.setTarget(p.gallery)
@@ -321,6 +390,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 frameImg = Img.fromBitmap(bmp)
                 frameBitmap = bmp
                 error = null
+                detectFrameFaces()
             } catch (e: Throwable) {
                 error = "Could not read that frame."
             }
