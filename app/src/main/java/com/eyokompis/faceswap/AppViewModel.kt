@@ -82,6 +82,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     var frameChecked by mutableStateOf(false); private set
     private var frameFaceData: List<Pair<FloatArray, Int>> = emptyList()
     private var userPicked = false
+    private var lockAtStart = false
     private var frameFaceJob: kotlinx.coroutines.Job? = null
 
     // Speed test
@@ -293,6 +294,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 val inFrame = data.indexOfFirst { it.second == selectedFace }
                 if (inFrame >= 0) frameFaceSel = inFrame
                 else { frameFaceSel = -1; if (!userPicked && data.isNotEmpty()) applyFramePick(0) }
+                if (lockAtStart) { lockAtStart = false; userPicked = true }
             } catch (t: Throwable) {
                 log("Frame faces: ${t.message}")
             }
@@ -418,6 +420,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     fun startHere() {
         val dur = videoDurationSec
         if (dur < 2f) return
+        lockAtStart = true
         val s = previewSec.coerceIn(0f, dur - 1f)
         val e = startSec + lengthSec
         startSec = s

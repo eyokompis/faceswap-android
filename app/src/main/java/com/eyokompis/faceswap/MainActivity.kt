@@ -498,7 +498,7 @@ private fun VideoPicker(vm: AppViewModel) {
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
-                    onClick = { vm.setPreview(pos, false); vm.startHere() },
+                    onClick = { if (playing) pause() else vm.setPreview(pos); vm.startHere() },
                     modifier = Modifier.weight(1f).height(50.dp),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.5.dp, Palette.Teal),
@@ -529,7 +529,7 @@ private fun VideoPicker(vm: AppViewModel) {
                 }
             }
             Text(
-                "Pause on the moment you want, then press Set start. Play on and press Set end. The part can be up to 60 s. The paused frame is the one used by Swap preview.",
+                "Pause on the moment you want, then press Set start. Play on and press Set end. The person you swap is the one in the start frame. The part can be up to 60 s. The paused frame is the one used by Swap preview.",
                 fontSize = 12.sp, color = Palette.TextLo,
             )
         }
